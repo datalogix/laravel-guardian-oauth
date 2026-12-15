@@ -1,25 +1,20 @@
 # Social login
 
-Social login for Laravel Guardian: log in and register with any [Laravel Socialite](https://laravel.com/docs/socialite) provider, and a page to link or unlink them.
+> Social login for [Laravel Guardian](https://github.com/datalogix/laravel-guardian): log in and register with any [Laravel Socialite](https://laravel.com/docs/socialite) provider, and a page to link or unlink them.
 
 ## Installation
 
 ```bash
 composer require datalogix/laravel-guardian-oauth
+php artisan migrate
 ```
 
-Add the plugin to each fortress that offers the providers, then run `php artisan migrate`:
+The migration adds the table of the linked providers, loaded while `oauth` is on. Add the plugin to a fortress, with its providers:
 
 ```php
-use Datalogix\Guardian\Fortress;
-use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 
-Guardian::registerFortress(Fortress::make()->product()->default()->plugin(OAuthPlugin::make(
-    providers: ['google', 'github'],
-    // GitHub doesn't say whether the e-mail is verified: without this, it creates no accounts.
-    emailVerifiedUsing: fn ($user, array $raw, string $provider) => $provider === 'github' ? true : null,
-)));
+Fortress::make()->product()->default()->plugin(OAuthPlugin::make(providers: ['google', 'github']));
 ```
 
 - Set `client_id` and `client_secret` of each provider in `config/services.php`. A provider without them throws an `OAuthConfigurationException` on boot.
@@ -30,16 +25,16 @@ Guardian::registerFortress(Fortress::make()->product()->default()->plugin(OAuthP
 The login and registration pages get a button for each provider.
 
 - A linked provider account logs its user in. The other steps of the fortress, like two-factor, still apply. "Remember me" is not used.
-- A new e-mail gets an account when the fortress has registration, or with `createUserIfMissing: true`. The provider must say the e-mail is verified.
+- A new e-mail gets an account when the fortress has registration, or with `createUserIfMissing: true`. The provider must say the e-mail is [verified](#verified-e-mails).
 - When something is missing, like a document number or the terms to accept, the user [completes the registration](#completing-the-registration) on a page of its own.
 
 When the e-mail already belongs to an account, `emailCollisionPolicy` decides:
 
-| `OAuthEmailCollisionPolicy`                 | What happens                                                                                                                      |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `DenyWithError` (`deny_with_error`)         | The login fails, saying the e-mail is taken. The default.                                                                         |
-| `RequireManualLink` (`require_manual_link`) | The user logs in with the password, then links the provider in [connected accounts](#connected-accounts).                         |
-| `LinkExisting` (`link_existing`)            | Links the provider and logs in, only when both the provider and the local account verified the e-mail. Otherwise the login fails. |
+| `OAuthEmailCollisionPolicy`                 | What happens                                                                                                                                                                                                                       |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DenyWithError` (`deny_with_error`)         | The login fails, saying the e-mail is taken. The default.                                                                                                                                                                          |
+| `RequireManualLink` (`require_manual_link`) | The login fails, and the user logs in with the password, then links the provider in [connected accounts](#connected-accounts). Needs `oauthConnections: true`, or validating the fortress throws an `OAuthConfigurationException`. |
+| `LinkExisting` (`link_existing`)            | Links the provider and logs in, only when both the provider and the local account verified the e-mail. Otherwise the login fails.                                                                                                  |
 
 ### Options of a provider
 
@@ -70,7 +65,11 @@ OAuthPlugin::make(providers: [
 
 An account is created, or linked by `LinkExisting`, only for an e-mail the provider says is verified: the `email_verified` or `verified_email` claim. A `verified` claim alone is not trusted, as it may be about the account.
 
-`emailVerifiedUsing` decides for the providers that send no such claim. Return `null` for the others, so their claim still counts. Returning `false` refuses the e-mail.
+`emailVerifiedUsing` decides for the providers that send no such claim. Return `null` for the others, so their claim still counts. Returning `false` refuses the e-mail. GitHub, for one, doesn't say: without this, it creates no accounts.
+
+```php
+OAuthPlugin::make(providers: ['google', 'github'], emailVerifiedUsing: fn ($user, array $raw, string $provider) => $provider === 'github' ? true : null)
+```
 
 The local account of `LinkExisting` must be verified too: `hasVerifiedEmail()` on a `MustVerifyEmail` model, or a filled `email_verified_at` on another. Otherwise whoever registered first with that e-mail would share the account.
 
@@ -78,7 +77,7 @@ When the login stops at a step like two-factor, the provider is linked only once
 
 ### Who can log in
 
-`allowUsing` refuses provider accounts. One it refuses neither logs in, registers nor is linked:
+`allowUsing` refuses provider accounts: return `false` for one, and it neither logs in, registers nor is linked:
 
 ```php
 OAuthPlugin::make(providers: ['google'], allowUsing: fn ($user, array $raw) => ($raw['hd'] ?? null) === 'company.com')
@@ -103,25 +102,20 @@ A fortress that creates users this way:
 
 A username, or another identifier that `canBeGenerated()`, is made from the nickname, name or e-mail of the provider.
 
+`emailVerifiedUsing`, `allowUsing` and `userAttributesUsing` get `($user, array $raw, string $provider)`: the Socialite user, the provider's raw data and the provider's name.
+
 ### Completing the registration
 
-New users go through this page when:
+New users go through the [`oauth-complete-registration` page](#pages) when:
 
 - their identifier can't be made up, like a CPF;
-- or the fortress has fields of its own on the registration form ([`registrationField()`](https://github.com/datalogix/laravel-guardian/blob/main/docs/login.md#registration)), like the terms of the [privacy plugin](https://github.com/datalogix/laravel-guardian-privacy/blob/main/docs/privacy.md).
+- or the fortress has fields of its own on the registration form ([`registrationField()`](https://github.com/datalogix/laravel-guardian/blob/main/docs/writing-plugins.md#features-and-pages)), like the terms of the [privacy plugin](https://github.com/datalogix/laravel-guardian-privacy/blob/main/docs/privacy.md).
 
-They have 10 minutes (`oauthCompleteRegistrationExpireSeconds`). The account is created only when they finish.
-
-If you publish the page:
-
-- The Livewire view gets `$provider`, `$email` and `$asksIdentifier`, and binds `identifier` and `fields.{name}`.
-- The Inertia page gets `provider`, `email`, `asksIdentifier`, `identifierField` and `fields`, with the props of the registration page.
-- `$provider` is the name in Livewire (`github`) and the label in Inertia (`GitHub`). `OAuthPlugin::get()->getOAuthProviderLabel($provider)` gives the label.
-- Show the `oauth` error above the form, and the `register.fields` slot in it.
+They have `oauthCompleteRegistrationExpireSeconds` (600). The account is created only when they finish.
 
 ### Calling the provider
 
-With `storeTokens: true`, the plugin keeps the tokens and gives one to call the provider for the user:
+With `storeTokens: true`, the plugin keeps the tokens, encrypted, and gives one to call the provider for the user:
 
 ```php
 $token = OAuthPlugin::get()->getOAuthAccessToken($user, 'google');
@@ -135,83 +129,83 @@ $token = OAuthPlugin::get()->getOAuthAccessToken($user, 'google');
 
 `oauthRouteAction` takes a controller class with `redirect()` and `callback()`. A closure or a `[class, method]` array throws an `InvalidArgumentException`.
 
-Extend `Datalogix\GuardianOAuth\Http\Controllers\OAuthController`. With another controller, `oauthConnections` throws on boot, and the password confirmation page offers no provider.
+Extend `Datalogix\GuardianOAuth\Http\Controllers\OAuthController`. With another controller, `oauthConnections` throws an `OAuthConfigurationException` on boot, and the password confirmation page offers no provider.
 
 Only `redirect()` and `callback()` of your class are used. The routes that start a link or a confirmation, and the posted callback, always use the controller of the plugin.
 
 ## Connected accounts
 
-`oauthConnections: true` adds `/account/connections`, where logged-in users link and unlink providers.
+`oauthConnections: true` adds the [`oauth-connections` page](#pages), where logged-in users link and unlink providers.
 
-- The fortress needs `passwordConfirmation()` (every preset has it): linking and unlinking ask for the password first.
+- The fortress needs `passwordConfirmation()` (every preset has it): linking and unlinking ask for the password first. Without it, booting throws a `PasswordConfirmationConfigurationException`.
 - The last provider can't be unlinked while it is the only way to log in.
 - A linked provider the fortress no longer offers is still listed, to be unlinked.
 - Linking starts with a POST to `/account/connections/{provider}/link`, with the CSRF token, so another site can't start it. After confirming the password, the user comes back to the page and links from there.
-
-If you published the page, link with a POST to `linkUrl`, not with a link to it, which gets a 405:
-
-- In Livewire, a plain form: `<form method="POST" action="{{ $connection['linkUrl'] }}">` with `@csrf`. A `form-action` in your Content Security Policy must allow the provider.
-- In Inertia, `router.post(connection.linkUrl)`.
 
 ## Password confirmation
 
 The password confirmation page offers the providers linked to the user, so someone who never chose a password can confirm. `Guardian::passwordConfirmationMethod()` is then `oauth`.
 
-- With the [account plugin](https://github.com/datalogix/laravel-guardian-account/blob/main/docs/account.md), the user can then choose a password without typing the current one, within 10 minutes and for one change.
+- With the [account plugin](https://github.com/datalogix/laravel-guardian-account/blob/main/docs/account.md), the user can then choose a password without typing the current one.
 - Confirming starts with a POST to `/oauth/{provider}/confirm`, with the CSRF token, so another site can't start it.
 - **The provider may not ask for anything** when its own session is still open in the browser. Whoever uses an unlocked computer could then confirm and choose a new password, even for a user who has one.
 
-If you published the buttons, post to the `url` of a provider whose `method` is `post`. Only those of this page have it; the others stay links.
+## Users' data
 
-- In Livewire (`guardian::oauth-providers`), a plain form with `@csrf`. A `form-action` in your Content Security Policy must allow the provider.
-- In Inertia (`OAuthProviders`), `router.post(provider.url)`.
+The data export of a user has an `oauth` section with the linked providers, never the tokens. Deleting a user deletes its links; a soft deleted one keeps them, but loses the tokens (see [deleted users](https://github.com/datalogix/laravel-guardian/blob/main/docs/users.md#deleted-users)).
 
 ## Options
 
-| Option                                   | Default          | Description                                                                                      |
-| ---------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------ |
-| `providers`                              | none             | Socialite drivers, by name or with [options](#options-of-a-provider)                             |
-| `oauth`                                  | on               | `false` turns logging in with a provider off, and the pages with it                              |
-| `createUserIfMissing`                    | as registration  | Create an account for a new e-mail                                                               |
-| `emailCollisionPolicy`                   | `DenyWithError`  | What to do when the e-mail has an account: a case or its value                                   |
-| `emailVerifiedUsing`                     | provider's claim | `true` or `false` tells whether the e-mail is verified; `null` leaves it to the provider's claim |
-| `allowUsing`                             | everyone         | `false` refuses a provider account                                                               |
-| `userAttributesUsing`                    | none             | More attributes for the users created                                                            |
-| `storeTokens`                            | `false`          | Keep the provider's tokens, encrypted                                                            |
-| `oauthCompleteRegistrationExpireSeconds` | `600`            | Time to complete the registration; `false` for no limit                                          |
-| `oauthConnections`                       | off              | The connected accounts page. Any `oauthConnections*` option turns it on too                      |
+| Option                                   | Default         |                                                                                                            |
+| ---------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `providers`                              | none            | Socialite drivers, by name or with [options](#options-of-a-provider)                                       |
+| `oauth`                                  | `true`          | `false` turns logging in with a provider off, and the pages with it                                        |
+| `createUserIfMissing`                    | `null`          | Create an account for a new e-mail; `null` follows the registration of the fortress                        |
+| `emailCollisionPolicy`                   | `DenyWithError` | [What to do](#logging-in-and-registering) when the e-mail has an account: a case or its value              |
+| `emailVerifiedUsing`                     | `null`          | [Whether the e-mail is verified](#verified-e-mails): `true` or `false`, or `null` for the provider's claim |
+| `allowUsing`                             | `null`          | [Return `false`](#who-can-log-in) to refuse a provider account                                             |
+| `userAttributesUsing`                    | `null`          | More [attributes for the users created](#new-users)                                                        |
+| `storeTokens`                            | `false`         | Keep the provider's tokens, encrypted, to [call the provider](#calling-the-provider)                       |
+| `oauthCompleteRegistrationExpireSeconds` | `600`           | Time to [complete the registration](#completing-the-registration); `false` for no limit                    |
+| `oauthConnections`                       | `false`         | The [connected accounts](#connected-accounts) page                                                         |
 
-`emailVerifiedUsing`, `allowUsing` and `userAttributesUsing` get `($user, array $raw, string $provider)`: the Socialite user, the provider's raw data and the provider's name.
-
-`oauthRouteSlug`, `oauthCompleteRegistrationRouteSlug`, `oauthConnectionsRouteSlug`, `oauthConnectionsLayout`... : see [the options of a page](https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins.md#the-options-of-a-page).
-
-- `oauth*` has no `Layout` nor `Aliases`, as it only redirects. Its `RouteAction` must be a controller class: see [your own controller](#your-own-controller).
-- `oauthCompleteRegistration*` has no toggle nor `RouteAction`: it follows `oauth`.
-- Attempts a minute by default: 30 for `oauthMaxAttempts`, 5 for `oauthCompleteRegistrationMaxAttempts`, 10 for `oauthConnectionsMaxAttempts`.
-
-The config `guardian-oauth.tables.identities` names the table (`guardian_oauth_identities`). Don't rename it after migrating.
+The routes and pages take [the options of a page](https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins.md#the-options-of-a-page), prefixed `oauth`, `oauthCompleteRegistration` and `oauthConnections`; see [Pages](#pages) for what each leaves out.
 
 ## Pages
 
-| Key                           | Livewire component          | Inertia page                         |
-| ----------------------------- | --------------------------- | ------------------------------------ |
-| `oauth-complete-registration` | `OAuthCompleteRegistration` | `Guardian/OAuthCompleteRegistration` |
-| `oauth-connections`           | `OAuthConnections`          | `Guardian/OAuthConnections`          |
+| Prefix                      | Path                           | Route name                         | Attempts a minute |
+| --------------------------- | ------------------------------ | ---------------------------------- | ----------------- |
+| `oauth`                     | `/oauth/{provider}/…`          | `auth.oauth.*`                     | 30                |
+| `oauthCompleteRegistration` | `/oauth/complete-registration` | `auth.oauth.complete-registration` | 5                 |
+| `oauthConnections`          | `/account/connections`         | `auth.account.connections`         | 10                |
 
-The buttons are the `guardian::oauth-providers` view in Livewire, and the `OAuthProviders` and `OAuthError` components of the `slots` folder in Inertia.
+- **`oauth`** has no page, only routes: `redirect` and `callback` (GET, and POST for the providers that post it), and `confirm` (POST). Its response, once logged in, is Guardian's `LoginResponse`. It has no `Layout` nor `Aliases`, and its `RouteAction` must be a [controller class](#your-own-controller). `getOAuthFeature()->getRedirectUrl($provider)` and `getCallbackUrl($provider)` give the URLs.
+- **`oauth-complete-registration`** (`OAuthCompleteRegistration` in Livewire, `Guardian/OAuthCompleteRegistration` in Inertia) [completes the registration](#completing-the-registration). It has no toggle nor `RouteAction`: it follows `oauth`.
+- **`oauth-connections`** (`OAuthConnections`, `Guardian/OAuthConnections`) lists the [connected accounts](#connected-accounts). It is listed in the [pages of a logged-in user](https://github.com/datalogix/laravel-guardian/blob/main/docs/users.md#pages-of-a-logged-in-user) as "Connected accounts", at order 50, not dangerous. `OAuthPlugin::get()->getOAuthConnectionsUrl()` gives its URL.
 
-## Account events and users' data
+The buttons are added as [slots](https://github.com/datalogix/laravel-guardian/blob/main/docs/writing-plugins.md#features-and-pages) named `oauth`: `login.after`, `register.after` and `confirm-password.after` (the `guardian::oauth-providers` view in Livewire, `OAuthProviders` in Inertia), and the errors in `login.before` and `confirm-password.before` (`OAuthError`, Inertia only).
 
-| Event (`OAuthAccountEvent`) | Security event | When                                         |
-| --------------------------- | -------------- | -------------------------------------------- |
-| `oauth_linked`              | yes            | A provider was linked to an existing account |
-| `oauth_unlinked`            | yes            | A provider was unlinked                      |
+### Published pages
 
-Both have the `provider` in their details. Logins are recorded with the `oauth` method, and registrations with `oauth_register`.
+- The completing page gets `$provider`, `$email` and `$asksIdentifier` in Livewire, binding `identifier` and `fields.{name}`. In Inertia, `provider`, `email`, `asksIdentifier`, `identifierField` and `fields`, with the props of the registration page. Show the `oauth` error above the form, and the `register.fields` slot in it.
+- `$provider` is the name in Livewire (`github`) and the label in Inertia (`GitHub`). `OAuthPlugin::get()->getOAuthProviderLabel($provider)` gives the label.
+- Linking a provider on the connections page (`linkUrl`), and confirming the password with one (the `url` of a provider whose `method` is `post`, only on that page), are POSTs: a link gets a 405. In Livewire, a plain form with `@csrf`, like `<form method="POST" action="{{ $connection['linkUrl'] }}">`; a `form-action` in your Content Security Policy must allow the provider. In Inertia, `router.post(connection.linkUrl)` or `router.post(provider.url)`.
 
-The data export of a user has an `oauth` section with the linked providers, never the tokens. Deleting a user deletes its links; a soft deleted user keeps them, but loses the tokens.
+## Account events
 
-## Documentation
+| Value            | Case                               | Security event | Details    |
+| ---------------- | ---------------------------------- | -------------- | ---------- |
+| `oauth_linked`   | `OAuthAccountEvent::OAuthLinked`   | yes            | `provider` |
+| `oauth_unlinked` | `OAuthAccountEvent::OAuthUnlinked` | yes            | `provider` |
 
-- [Using a plugin](https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins.md#using-a-plugin).
-- [Publishing](https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins.md#publishing): this plugin's own tags are `guardian-oauth-config` and `guardian-oauth-lang`.
+Both are kept and sent by default, and `provider` is the label of the provider (`GitHub`), not its name. Logins are recorded with the `oauth` method, and registrations with `oauth_register`, with the same `provider`. See [account events](https://github.com/datalogix/laravel-guardian/blob/main/docs/users.md#account-events) and [security events](https://github.com/datalogix/laravel-guardian/blob/main/docs/users.md#security-events). The [notifications plugin](https://github.com/datalogix/laravel-guardian-notifications/blob/main/docs/notifications.md) sends them to the user.
+
+## Configuration
+
+| Key                 | Default                     |                                                                    |
+| ------------------- | --------------------------- | ------------------------------------------------------------------ |
+| `tables.identities` | `guardian_oauth_identities` | The table of the linked providers. Don't rename it after migrating |
+
+## Publishing
+
+It publishes with [the tags of Guardian](https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins.md#publishing), plus `guardian-oauth-config` and `guardian-oauth-lang`.

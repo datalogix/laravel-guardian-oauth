@@ -6,7 +6,7 @@
 composer require datalogix/laravel-guardian-oauth
 ```
 
-Installation, options and pages: **[docs](docs/oauth.md)**
+Documentation: **[docs](docs/oauth.md)**
 
 ## Testing
 
