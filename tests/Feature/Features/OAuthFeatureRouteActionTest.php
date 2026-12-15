@@ -53,6 +53,16 @@ test('connections with a controller of its own are refused', function () {
     $registry->validate();
 });
 
+test('asking for a manual link without the connections page is refused', function () {
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->basic()->emailVerification(isRequired: false)->plugin(OAuthPlugin::make(providers: ['github'], emailCollisionPolicy: 'require_manual_link')));
+
+    $this->expectException(OAuthConfigurationException::class);
+    $this->expectExceptionMessage(OAuthConfigurationException::manualLinkNeedsConnections('default')->getMessage());
+
+    $registry->validate();
+});
+
 test('completing a registration is off while oauth is off', function () {
     $fortress = Fortress::make()->basic()->plugin(OAuthPlugin::make(oauthRouteAction: false));
 

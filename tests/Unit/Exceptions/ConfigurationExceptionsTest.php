@@ -19,6 +19,12 @@ test('the oauth exception of a provider not configured by an array given with it
         ->not->toContain('config(');
 });
 
+test('the oauth exception of a manual link without connections names both options', function () {
+    $exception = OAuthConfigurationException::manualLinkNeedsConnections('default');
+
+    expect($exception->getMessage())->toContain('[default]', 'emailCollisionPolicy: require_manual_link', 'oauthConnections: true');
+});
+
 test('the oauth exception of connections with a controller of its own names the connections option', function () {
     $exception = OAuthConfigurationException::connectionsNeedGuardianController('default', 'App\\OAuthController');
 

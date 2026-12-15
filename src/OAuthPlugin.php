@@ -143,6 +143,10 @@ class OAuthPlugin extends AbstractPlugin
                     throw OAuthConfigurationException::providerNotConfigured($fortress->getId(), $provider, is_string($config) ? $config : null);
                 }
             }
+
+            if ($this->getOAuthEmailCollisionPolicy() === OAuthEmailCollisionPolicy::RequireManualLink && ! $this->getOAuthConnectionsFeature()->isEnabled()) {
+                throw OAuthConfigurationException::manualLinkNeedsConnections($fortress->getId());
+            }
         }
 
         if ($this->getOAuthConnectionsFeature()->isEnabled()) {

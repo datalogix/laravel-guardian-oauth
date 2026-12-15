@@ -16,6 +16,14 @@ class OAuthConfigurationException extends ConfigurationException
         );
     }
 
+    public static function manualLinkNeedsConnections(string $fortressId): self
+    {
+        return new self(
+            "The fortress [{$fortressId}] asks users to link a provider themselves (emailCollisionPolicy: require_manual_link), but has no page to link it: ".
+            'turn it on (oauthConnections: true), or choose another policy.'
+        );
+    }
+
     public static function unknownEmailCollisionPolicy(string $fortressId, string $policy): self
     {
         $policies = implode(', ', array_column(OAuthEmailCollisionPolicy::cases(), 'value'));
