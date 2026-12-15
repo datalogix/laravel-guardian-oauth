@@ -2,13 +2,12 @@
 
 namespace Datalogix\GuardianOAuth\Http\Middleware;
 
-use Datalogix\GuardianOAuth\Support\OAuth\PendingOAuthRegistrationStep;
-use Datalogix\GuardianPluginKit\Http\Middleware\EnsurePendingAuthStepAccess;
+use Datalogix\Guardian\Http\Middleware\EnsurePendingAuthenticationStep;
 
-class EnsureOAuthCompleteRegistrationAccess extends EnsurePendingAuthStepAccess
+class EnsureOAuthCompleteRegistrationAccess extends EnsurePendingAuthenticationStep
 {
-    public function __construct(PendingOAuthRegistrationStep $step)
+    protected function stepName(): string
     {
-        parent::__construct($step);
+        return 'oauth-registration';
     }
 }

@@ -5,41 +5,53 @@ namespace Datalogix\GuardianOAuth\Tests\Feature\OAuth;
 use Datalogix\Guardian\Fortress;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Support\OAuth\SocialiteDriverResolver;
-use Datalogix\GuardianOAuth\Tests\TestCase;
+use InvalidArgumentException;
 use Laravel\Socialite\Facades\Socialite;
 use Laravel\Socialite\Two\AbstractProvider;
-use PHPUnit\Framework\Attributes\Group;
 
-#[Group('socialite')]
-class SocialiteDriverResolverTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->emailVerification(isRequired: false)->plugin(OAuthPlugin::make(providers: ['github']))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_it_sets_the_callback_url_on_the_driver(): void
-    {
-        $driver = \Mockery::mock(AbstractProvider::class);
-        $driver->shouldReceive('redirectUrl')->once()->with('https://app.test/callback')->andReturnSelf();
-        $driver->shouldReceive('enablePKCE')->andReturnSelf();
-        Socialite::shouldReceive('driver')->with('github')->andReturn($driver);
+pest()->group('socialite');
 
-        $resolved = (new SocialiteDriverResolver)->resolve('github', 'https://app.test/callback');
+defineEnvironment(function ($app) {
+    $app['config']->set('services.google', ['client_id' => 'test-google-client-id', 'client_secret' => 'test-google-client-secret']);
+    $app['config']->set('services.github-admin', ['client_id' => 'admin-client-id', 'client_secret' => 'admin-secret', 'redirect' => '/callback']);
 
-        $this->assertSame($driver, $resolved);
-    }
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->emailVerification(isRequired: false)->plugin(OAuthPlugin::make(providers: ['github']))]);
+});
 
-    public function test_it_enables_pkce_on_the_driver(): void
-    {
-        $driver = \Mockery::mock(AbstractProvider::class);
-        $driver->shouldReceive('redirectUrl')->andReturnSelf();
-        $driver->shouldReceive('enablePKCE')->once()->andReturnSelf();
-        $driver->shouldNotReceive('stateless');
-        Socialite::shouldReceive('driver')->with('github')->andReturn($driver);
+it('sets the callback url on the driver', function () {
+    $driver = \Mockery::mock(AbstractProvider::class);
+    $driver->shouldReceive('redirectUrl')->once()->with('https://app.test/callback')->andReturnSelf();
+    $driver->shouldReceive('enablePKCE')->andReturnSelf();
+    Socialite::shouldReceive('driver')->with('github')->andReturn($driver);
 
-        $resolved = (new SocialiteDriverResolver)->resolve('github', 'https://app.test/callback');
+    $resolved = (new SocialiteDriverResolver)->resolve('github', 'https://app.test/callback');
 
-        $this->assertSame($driver, $resolved);
-    }
-}
+    expect($resolved)->toBe($driver);
+});
+
+it('enables pkce on the driver', function () {
+    $driver = \Mockery::mock(AbstractProvider::class);
+    $driver->shouldReceive('redirectUrl')->andReturnSelf();
+    $driver->shouldReceive('enablePKCE')->once()->andReturnSelf();
+    $driver->shouldNotReceive('stateless');
+    Socialite::shouldReceive('driver')->with('github')->andReturn($driver);
+
+    $resolved = (new SocialiteDriverResolver)->resolve('github', 'https://app.test/callback');
+
+    expect($resolved)->toBe($driver);
+});
+
+test('invalid options of a provider are refused', function (array $providers, string $message) {
+    expect(fn () => Fortress::make()->plugin(OAuthPlugin::make(providers: $providers)))
+        ->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'an unknown option' => [['github' => ['scope' => ['user']]], 'with [scopes], [with], [driver], [config] and [label]'],
+    'a blank driver' => [['github' => ['driver' => '']], 'name of a Socialite driver'],
+    'a config of another type' => [['github' => ['config' => 1]], 'configuration key or an array'],
+    'a blank label' => [['github' => ['label' => '']], 'must be a string'],
+    'scopes by name' => [['github' => ['scopes' => ['a' => 'user']]], 'list of strings'],
+    'a blank scope' => [['github' => ['scopes' => ['']]], 'list of strings'],
+    'parameters without names' => [['github' => ['with' => ['value']]], 'parameters by name'],
+]);

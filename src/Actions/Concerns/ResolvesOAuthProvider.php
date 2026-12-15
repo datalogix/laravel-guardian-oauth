@@ -3,8 +3,8 @@
 namespace Datalogix\GuardianOAuth\Actions\Concerns;
 
 use Datalogix\Guardian\Guardian;
+use Datalogix\GuardianOAuth\Exceptions\OAuthConfigurationException;
 use Datalogix\GuardianOAuth\Exceptions\OAuthException;
-use Datalogix\GuardianOAuth\Exceptions\OAuthProviderNotConfiguredException;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 
 trait ResolvesOAuthProvider
@@ -17,11 +17,10 @@ trait ResolvesOAuthProvider
             throw OAuthException::providerNotEnabled();
         }
 
-        $hasId = config("services.{$provider}.client_id") || config("services.{$provider}.key");
-        $hasSecret = config("services.{$provider}.client_secret") || config("services.{$provider}.secret");
+        if (! OAuthPlugin::get()->isOAuthProviderConfigured($provider)) {
+            $config = OAuthPlugin::get()->getOAuthProviderOptions($provider)['config'];
 
-        if (! $hasId || ! $hasSecret) {
-            report(OAuthProviderNotConfiguredException::make(Guardian::getCurrentOrDefaultFortress()->getId(), $provider));
+            report(OAuthConfigurationException::providerNotConfigured(Guardian::getCurrentOrDefaultFortress()->getId(), $provider, is_string($config) ? $config : null));
 
             throw OAuthException::providerNotConfigured();
         }

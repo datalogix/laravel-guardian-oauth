@@ -4,7 +4,7 @@ namespace Datalogix\GuardianOAuth\Tests\Fixtures;
 
 class CustomOAuthController
 {
-    public function redirect() {}
+    public function redirect(): void {}
 
-    public function callback() {}
+    public function callback(): void {}
 }

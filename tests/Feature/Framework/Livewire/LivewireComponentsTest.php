@@ -8,33 +8,27 @@ use Datalogix\Guardian\Framework\Livewire\Pages\Login;
 use Datalogix\GuardianOAuth\Framework\Livewire\Pages\OAuthCompleteRegistration;
 use Datalogix\GuardianOAuth\Http\Controllers\OAuthController;
 use Datalogix\GuardianOAuth\OAuthPlugin;
-use Datalogix\GuardianOAuth\Tests\TestCase;
-use PHPUnit\Framework\Attributes\Group;
 
-#[Group('livewire')]
-class LivewireComponentsTest extends TestCase
-{
-    public function test_components_are_discovered_from_the_enabled_features(): void
-    {
-        $fortress = Fortress::make()->livewire()->basic('pages')->plugin(OAuthPlugin::make(providers: ['github']));
+pest()->group('livewire');
 
-        $components = (new LivewireAdapter)->components($fortress);
+test('the components are discovered from the enabled features', function () {
+    $fortress = Fortress::make()->livewire()->basic('pages')->plugin(OAuthPlugin::make(providers: ['github']));
 
-        $this->assertContains(Login::class, $components);
-        $this->assertContains(OAuthCompleteRegistration::class, $components);
-    }
+    $components = (new LivewireAdapter)->components($fortress);
 
-    public function test_route_actions_that_are_not_livewire_components_are_ignored(): void
-    {
-        $fortress = Fortress::make()->livewire()->id('mixed')
-            ->login(routeAction: fn () => 'a closure')
-            ->signUp(routeAction: OAuthController::class)
-            ->passwordReset(
-                forgotPasswordRouteAction: [OAuthController::class, 'redirect'],
-                resetPasswordRouteAction: false,
-            )
-            ->logout();
+    expect($components)->toContain(Login::class);
+    expect($components)->toContain(OAuthCompleteRegistration::class);
+});
 
-        $this->assertSame([], (new LivewireAdapter)->components($fortress));
-    }
-}
+test('route actions that are not livewire components are ignored', function () {
+    $fortress = Fortress::make()->livewire()->id('mixed')
+        ->login(routeAction: fn () => 'a closure')
+        ->registration(routeAction: OAuthController::class)
+        ->passwordReset(
+            forgotPasswordRouteAction: [OAuthController::class, 'redirect'],
+            resetPasswordRouteAction: false,
+        )
+        ->logout();
+
+    expect((new LivewireAdapter)->components($fortress))->toBe([]);
+});

@@ -2,7 +2,7 @@
 
 namespace Datalogix\GuardianOAuth\Http\Responses;
 
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Routing\Redirector;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Illuminate\Contracts\Support\Responsable;
 

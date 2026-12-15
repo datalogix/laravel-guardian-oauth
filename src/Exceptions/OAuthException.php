@@ -9,9 +9,12 @@ class OAuthException extends ValidationException
 {
     use HasRateLimitedMessage;
 
+    /**
+     * Above the form, like the others: completing the registration may not ask for the identifier.
+     */
     public static function rateLimited(int $seconds): static
     {
-        return static::rateLimitedMessage('login', $seconds);
+        return static::withRateLimitedMessage('oauth', $seconds);
     }
 
     public static function providerNotEnabled(): static
@@ -87,7 +90,7 @@ class OAuthException extends ValidationException
     public static function registrationNotPending(): static
     {
         return static::withMessages([
-            'oauth' => [__('There is no pending registration to complete. Please sign in again.')],
+            'oauth' => [__('There is no pending registration to complete. Please log in again.')],
         ]);
     }
 
@@ -105,10 +108,17 @@ class OAuthException extends ValidationException
         ]);
     }
 
-    public static function lastSignInMethod(): static
+    public static function notAllowed(): static
     {
         return static::withMessages([
-            'oauth' => [__('This is the only way to sign in to your account, so it cannot be removed.')],
+            'oauth' => [__('This account of the provider cannot be used here.')],
+        ]);
+    }
+
+    public static function lastLoginMethod(): static
+    {
+        return static::withMessages([
+            'oauth' => [__('This is the only way to log in to your account, so it cannot be removed.')],
         ]);
     }
 }

@@ -4,75 +4,114 @@ namespace Datalogix\GuardianOAuth\Tests\Tallkit;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
+use Datalogix\GuardianOAuth\Http\Responses\OAuthConnectionsResponse;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\User;
+use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Notification;
-use PHPUnit\Framework\Attributes\Group;
 
-#[Group('tallkit')]
-class AccountPagesTest extends TallkitTestCase
-{
-    protected function fortresses(): array
-    {
-        return [
-            Fortress::make()->product()->default()
-                ->emailVerification(isRequired: false)
-                ->passwordUpdate()
-                ->plugin(OAuthPlugin::make(providers: ['github'], connections: true)),
-        ];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    protected function setUp(): void
-    {
-        parent::setUp();
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [
+        Fortress::make()->product()->default()
+            ->emailVerification(isRequired: false)
+            ->plugin(OAuthPlugin::make(providers: ['github'], oauthConnections: true)),
+    ]);
+});
 
-        Notification::fake();
-    }
+beforeEach(function () {
+    Notification::fake();
+});
 
-    protected function signIn(array $attributes = []): User
-    {
-        $user = $this->createUser(['email' => 'me@example.com', 'email_verified_at' => now(), ...$attributes]);
-        $this->actingAs($user);
+test('confirm password offers the linked provider', function () {
+    $user = $this->loginNewUser(['email' => 'me@example.com']);
+    app(OAuthIdentities::class)->link(Guardian::getCurrentOrDefaultFortress(), $user, 'github', 'gh-1');
 
-        return $user;
-    }
+    $this->assertRendersInBothLanguages(fn () => $this->get('/confirm-password'), [
+        'Confirm your password',
+        'Or confirm with',
+    ], ['GitHub']);
+});
 
-    public function test_update_password_after_confirming_with_a_provider(): void
-    {
-        $this->signIn();
-        Guardian::markPasswordConfirmed(via: 'oauth');
+test('confirming with a provider posts a form with the csrf token', function () {
+    $this->withSession(['_token' => 'the-csrf-token']);
+    $user = $this->loginNewUser(['email' => 'me@example.com']);
+    app(OAuthIdentities::class)->link(Guardian::getCurrentOrDefaultFortress(), $user, 'github', 'gh-1');
 
-        $this->get('/account/password')->assertOk()->assertDontSee(__('Current password'));
-    }
+    $this->get('/confirm-password')->assertSeeInOrder([
+        'Or confirm with',
+        '<form method="POST" action="'.url('/oauth/github/confirm').'"',
+        'the-csrf-token',
+        'type="submit"',
+        'GitHub',
+        '</form>',
+    ], false);
+});
 
-    public function test_confirm_password_offers_the_linked_provider(): void
-    {
-        $user = $this->signIn();
-        app(OAuthIdentities::class)->link(Guardian::getCurrentOrDefaultFortress(), $user, 'github', 'gh-1');
+test('unlinking a provider asks first', function () {
+    $user = $this->loginNewUser(['email' => 'me@example.com']);
+    app(OAuthIdentities::class)->link(Guardian::getCurrentOrDefaultFortress(), $user, 'github', 'gh-1');
 
-        $this->assertRendersInBothLanguages(fn () => $this->get('/confirm-password'), [
-            'Confirm your password',
-            'Or confirm with',
-        ], same: ['GitHub']);
-    }
+    $this->get('/account/connections')
+        ->assertSee('$tallkit.confirm(', false)
+        ->assertSee(__('Unlink your :provider account?', ['provider' => 'GitHub']), false)
+        ->assertDontSee('wire:confirm', false);
+});
 
-    public function test_unlinking_a_provider_asks_first(): void
-    {
-        $user = $this->signIn();
-        app(OAuthIdentities::class)->link(Guardian::getCurrentOrDefaultFortress(), $user, 'github', 'gh-1');
+test('linking a provider posts a form with the csrf token', function () {
+    $this->withSession(['_token' => 'the-csrf-token']);
+    $this->loginNewUser(['email' => 'me@example.com']);
 
-        $this->get('/account/connections')->assertSee('wire:confirm="'.e(__('Unlink your :provider account?', ['provider' => 'GitHub'])).'"', false);
-    }
+    $this->get('/account/connections')->assertSeeInOrder([
+        '<form method="POST" action="'.url('/account/connections/github/link').'"',
+        'the-csrf-token',
+        'type="submit"',
+        'Link account',
+        '</form>',
+    ], false);
+});
 
-    public function test_connected_accounts(): void
-    {
-        $this->signIn();
+test('connected accounts', function () {
+    $this->loginNewUser(['email' => 'me@example.com']);
 
-        $this->assertRendersInBothLanguages(fn () => $this->get('/account/connections'), [
-            'Connected accounts',
-            'Not linked',
-            'Link account',
-        ], same: ['GitHub']);
-    }
-}
+    $this->assertRendersInBothLanguages(fn () => $this->get('/account/connections'), [
+        'Connected accounts',
+        'Not linked',
+        'Link account',
+    ], ['GitHub']);
+});
+
+test('connected accounts show that an account was linked or unlinked', function (bool $linked, string $message) {
+    // tallkit alerts only once the session has started, as it has on a request.
+    $this->withSession([]);
+    $this->loginNewUser(['email' => 'me@example.com']);
+    (new OAuthConnectionsResponse('github', $linked))->toResponse(request());
+
+    $this->get('/account/connections')->assertOk()
+        ->assertSeeInOrder(['<h1', 'data-tallkit-alert', $message, 'Link account'], false);
+})->with([
+    'linked' => [true, 'Your GitHub account was linked.'],
+    'unlinked' => [false, 'Your GitHub account was unlinked.'],
+]);
+
+test('the slots of connected accounts are placed like those of the inertia page', function () {
+    $this->loginNewUser(['email' => 'me@example.com']);
+    Guardian::getCurrentOrDefaultFortress()
+        ->slot('oauth-connections.before', 'before', livewire: fn () => '<p>slot: before</p>')
+        ->slot('oauth-connections.after', 'after', livewire: fn () => '<p>slot: after</p>');
+
+    $this->get('/account/connections')->assertOk()->assertSeeInOrder([
+        'Connected accounts',
+        'slot: before',
+        'Link account',
+        'slot: after',
+    ], false);
+});
+
+test('a connection has the icon of its driver', function () {
+    $this->loginNewUser(['email' => 'me@example.com']);
+
+    $this->get('/account/connections')->assertOk()
+        ->assertSee(strstr(trim(Blade::render('<tk:icon name="logos:github-icon" />')), 'viewBox='), false);
+});

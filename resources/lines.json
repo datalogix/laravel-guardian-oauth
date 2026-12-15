@@ -3,13 +3,13 @@
     "Complete your registration",
     "Connected accounts",
     "Link account",
-    "Link the accounts you use to sign in, or remove them.",
+    "Link the accounts you use to log in, or remove them.",
     "Linked",
     "Not linked",
     "Or confirm with",
     "Or continue with",
-    "Or sign up with",
-    "Signed in with :provider as :email. We just need a bit more information to finish creating your account.",
+    "Or register with",
+    "Logged in with :provider as :email. We just need a bit more information to finish creating your account.",
     "Unlink",
     "Unlink your :provider account?"
 ]

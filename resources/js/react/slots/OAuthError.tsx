@@ -1,9 +1,8 @@
-import { usePage } from '@inertiajs/react'
-import Alert from '../components/Alert'
-import type { PageErrors } from '../components/types'
+import { usePage } from "@inertiajs/react";
+import Alert from "../components/Alert";
 
 export default function OAuthError() {
-    const error = usePage<{ errors: PageErrors }>().props.errors?.oauth
+    const error = usePage().props.errors?.oauth;
 
-    return error ? <Alert variant="error">{error}</Alert> : null
+    return error ? <Alert variant="danger">{error}</Alert> : null;
 }

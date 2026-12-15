@@ -5,12 +5,10 @@ namespace Datalogix\GuardianOAuth\Framework\Inertia\Controllers;
 use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
 use Datalogix\Guardian\Framework\Inertia\Controllers\PageController;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
 use Datalogix\GuardianOAuth\Actions\UnlinkOAuthProvider;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Session;
 
 class OAuthConnectionsController extends PageController
 {
@@ -32,13 +30,16 @@ class OAuthConnectionsController extends PageController
         $feature = OAuthPlugin::get()->getOAuthConnectionsFeature();
 
         return [
-            'connections' => array_map(fn (array $connection) => [
+            'connections' => array_map(fn (array $connection): array => [
                 ...$connection,
                 'unlinkUrl' => $feature->getEndpointUrl('unlink', ['provider' => $connection['provider']]),
             ], $user instanceof Model ? $feature->connectionsFor($user) : []),
         ];
     }
 
+    /**
+     * @return mixed
+     */
     public function unlink(Request $request, string $provider)
     {
         $user = Guardian::user();
@@ -50,11 +51,7 @@ class OAuthConnectionsController extends PageController
         try {
             $unlinked = app(UnlinkOAuthProvider::class)($user, $provider);
         } catch (PasswordConfirmationException $exception) {
-            $url = Guardian::passwordConfirmationUrl() ?? throw $exception;
-
-            Session::put('url.intended', OAuthPlugin::get()->oauthConnectionsUrl());
-
-            return Redirector::redirect($url);
+            return Guardian::redirectToPasswordConfirmation($exception, OAuthPlugin::get()->getOAuthConnectionsUrl());
         }
 
         if (! $unlinked) {
@@ -62,7 +59,7 @@ class OAuthConnectionsController extends PageController
         }
 
         return $this->respond(
-            app(OAuthPlugin::get()->getOAuthConnectionsFeature()->getResponse(), ['provider' => $provider, 'linked' => false]),
+            OAuthPlugin::get()->getOAuthConnectionsFeature()->makeResponse(['provider' => $provider, 'linked' => false]),
             $request,
         );
     }

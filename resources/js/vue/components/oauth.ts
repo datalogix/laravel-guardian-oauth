@@ -1,14 +1,18 @@
 export interface OAuthProvider {
-    name: string
-    label: string
-    url: string
+    name: string;
+    driver: string;
+    label: string;
+    url: string;
+    /** Absent on a link, like the buttons to log in. */
+    method?: "post";
 }
 
 export interface OAuthConnection {
-    provider: string
-    label: string
-    linked: boolean
-    email: string | null
-    linkUrl: string
-    unlinkUrl: string
+    provider: string;
+    driver: string;
+    label: string;
+    linked: boolean;
+    email: string | null;
+    linkUrl: string;
+    unlinkUrl: string;
 }

@@ -4,14 +4,15 @@ namespace Datalogix\GuardianOAuth;
 
 use BackedEnum;
 use Closure;
+use Datalogix\Guardian\AbstractPlugin;
 use Datalogix\Guardian\Enums\Framework;
 use Datalogix\Guardian\Fortress;
-use Datalogix\Guardian\Framework\Inertia\InertiaAdapter;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Support\SignIn;
+use Datalogix\Guardian\Support\Database\UserAttributes;
+use Datalogix\Guardian\Support\Flow\LoginAttempt;
+use Datalogix\Guardian\Support\Session\SessionState;
 use Datalogix\GuardianOAuth\Enums\OAuthEmailCollisionPolicy;
 use Datalogix\GuardianOAuth\Exceptions\OAuthConfigurationException;
-use Datalogix\GuardianOAuth\Exceptions\OAuthProviderNotConfiguredException;
 use Datalogix\GuardianOAuth\Features\OAuthCompleteRegistrationFeature;
 use Datalogix\GuardianOAuth\Features\OAuthConnectionsFeature;
 use Datalogix\GuardianOAuth\Features\OAuthFeature;
@@ -19,19 +20,18 @@ use Datalogix\GuardianOAuth\Framework\Inertia\Controllers\OAuthCompleteRegistrat
 use Datalogix\GuardianOAuth\Framework\Inertia\Controllers\OAuthConnectionsController;
 use Datalogix\GuardianOAuth\Framework\Livewire\Pages\OAuthCompleteRegistration;
 use Datalogix\GuardianOAuth\Framework\Livewire\Pages\OAuthConnections;
-use Datalogix\GuardianOAuth\Support\OAuth\OAuthPendingRegistrationManager;
+use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
+use Datalogix\GuardianOAuth\Support\OAuth\OAuthTokens;
 use Datalogix\GuardianOAuth\Support\OAuth\PendingOAuthLink;
+use Datalogix\GuardianOAuth\Support\OAuth\PendingOAuthRegistrationManager;
 use Datalogix\GuardianOAuth\Support\OAuth\PendingOAuthRegistrationStep;
-use Datalogix\GuardianPluginKit\AbstractPlugin;
-use Datalogix\GuardianPluginKit\Exceptions\PasswordConfirmationConfigurationException;
-use Datalogix\GuardianPluginKit\Support\SessionState;
+use Datalogix\GuardianOAuth\Support\OAuth\ProviderName;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
-use Laravel\Socialite\Facades\Socialite;
 
 /**
- * Signing in with the providers of Laravel Socialite, for a fortress: one instance each, made with `OAuthPlugin::make(...)`.
+ * Logging in with the providers of Laravel Socialite, for a fortress: one instance each, made with `OAuthPlugin::make(...)`.
  */
 class OAuthPlugin extends AbstractPlugin
 {
@@ -39,14 +39,15 @@ class OAuthPlugin extends AbstractPlugin
 
     public const RETURN_TTL = 600;
 
-    protected Fortress $fortress;
+    /**
+     * @var list<string>|null
+     */
+    protected ?array $oauthProviders = null;
 
     /**
-     * @var array<string, mixed>
+     * @var array<string, array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string}>
      */
-    protected array $options;
-
-    protected ?array $oauthProviders = null;
+    protected array $oauthProviderOptions = [];
 
     protected ?bool $oauthCreateUserIfMissing = null;
 
@@ -58,60 +59,25 @@ class OAuthPlugin extends AbstractPlugin
 
     protected ?Closure $oauthEmailVerifiedUsing = null;
 
-    /**
-     * Takes what `configure()` takes.
-     */
-    public function __construct(
+    protected ?Closure $oauthAllowUsing = null;
 
-        string|Closure|array|false|null $routeAction = null,
-        ?string $routeSlug = null,
-        ?string $routeName = null,
-        string|Closure|null $response = null,
-        int|false|null $maxAttempts = null,
-        ?string $completeRegistrationRouteSlug = null,
-        ?string $completeRegistrationRouteName = null,
-        string|Closure|null $completeRegistrationResponse = null,
-        int|false|null $completeRegistrationMaxAttempts = null,
-        BackedEnum|string|null $completeRegistrationLayout = null,
-        ?array $providers = null,
-        OAuthEmailCollisionPolicy|string|null $emailCollisionPolicy = null,
-        ?Closure $emailVerifiedUsing = null,
-        ?bool $createUserIfMissing = null,
-        ?bool $storeTokens = null,
-        int|false|null $completeRegistrationExpireSeconds = null,
-        ?bool $connections = null,
-        string|Closure|array|false|null $connectionsRouteAction = null,
-        ?string $connectionsRouteSlug = null,
-        ?string $connectionsRouteName = null,
-        string|Closure|null $connectionsResponse = null,
-        int|false|null $connectionsMaxAttempts = null,
-        BackedEnum|string|null $connectionsLayout = null,
-    ) {
-        $this->options = array_filter(get_defined_vars(), fn ($value) => $value !== null);
-    }
+    protected ?Closure $oauthUserAttributesUsing = null;
 
     public function getId(): string
     {
         return 'oauth';
     }
 
-    public static function for(Fortress $fortress): static
-    {
-        return $fortress->getPlugin(static::class);
-    }
-
     /**
-     * Whether the fortress has the plugin, with signing in with a provider on.
+     * While logging in with a provider is on.
      */
-    public static function enabledFor(Fortress $fortress): bool
+    public function isEnabled(): bool
     {
-        return $fortress->hasPlugin(static::class) && static::for($fortress)->getOAuthFeature()->hasFeature();
+        return $this->getOAuthFeature()->isEnabled();
     }
 
-    public function register(Fortress $fortress): void
+    protected function setUp(Fortress $fortress): void
     {
-        $this->fortress = $fortress;
-
         Guardian::registerPages(Framework::Livewire, [
             'oauth-connections' => OAuthConnections::class,
             'oauth-complete-registration' => OAuthCompleteRegistration::class,
@@ -119,91 +85,75 @@ class OAuthPlugin extends AbstractPlugin
         Guardian::registerPages(Framework::Inertia, [
             'oauth-connections' => OAuthConnectionsController::class,
             'oauth-complete-registration' => OAuthCompleteRegistrationController::class,
-        ]);
-        InertiaAdapter::nameComponents([
+        ], [
             'oauth-connections' => 'OAuthConnections',
             'oauth-complete-registration' => 'OAuthCompleteRegistration',
         ]);
 
         $fortress->features([OAuthFeature::class, OAuthCompleteRegistrationFeature::class, OAuthConnectionsFeature::class]);
 
-        $this->configure(...$this->options);
+        $this->getOAuthFeature()->configure();
+        $this->getOAuthCompleteRegistrationFeature()->configure();
 
-        $providers = fn () => $this->getOAuthFeature()->getProviderLinks();
-        $confirmationProviders = fn () => $this->getOAuthFeature()->confirmationProvidersFor($this->fortress->auth()->user());
+        $providers = fn (): array => $this->getOAuthFeature()->getProviderLinks();
+        $confirmationProviders = fn (): array => $this->getOAuthFeature()->confirmationProvidersFor($this->fortress->auth()->user());
         // Rendered by the layout, which has no data of the page.
-        $buttons = fn (Closure $providers, string $separator) => fn () => view('guardian::oauth-providers', [
+        // @phpstan-ignore argument.type (registered at runtime, under the namespace of Guardian's views)
+        $buttons = fn (Closure $providers, string $separator): Closure => fn () => view('guardian::oauth-providers', [
             'providers' => $providers(),
             'separator' => __($separator),
         ])->render();
 
         $fortress
-            // Completing the registration started by a social sign-in is never required by signing in:
+            // Completing the registration started by a social login is never required by logging in:
             // the callback sends there itself. It is a step for its response, and to be cleared.
             ->authenticationStep('oauth-registration', PendingOAuthRegistrationStep::class)
-            // Before signing in: an identity linked meanwhile to another account fails the sign-in.
-            ->beforeSignIn(function (SignIn $signIn) {
-                if (isset($signIn->context['oauth_link']) && $signIn->user instanceof Model) {
-                    app(PendingOAuthLink::class)->complete($this->fortress, $signIn->user, $signIn->context['oauth_link']);
+            // Before logging in: an identity linked meanwhile to another account fails the login.
+            ->beforeLogin('oauth', function (LoginAttempt $login): void {
+                if (isset($login->context['oauth_link']) && $login->user instanceof Model) {
+                    app(PendingOAuthLink::class)->complete($this->fortress, $login->user, $login->context['oauth_link']);
                 }
             })
-            ->pageProps('login', fn () => ['oauthProviders' => $providers()])
-            ->pageProps('sign-up', fn () => ['oauthProviders' => $providers()])
-            ->pageProps('confirm-password', fn () => ['oauthProviders' => $confirmationProviders()])
-            ->slot('login.before', inertia: 'OAuthError')
-            ->slot('login.after', livewire: $buttons($providers, 'Or continue with'), inertia: 'OAuthProviders')
-            ->slot('sign-up.after', livewire: $buttons($providers, 'Or sign up with'), inertia: 'OAuthProviders')
-            ->slot('confirm-password.before', inertia: 'OAuthError')
-            ->slot('confirm-password.after', livewire: $buttons($confirmationProviders, 'Or confirm with'), inertia: 'OAuthProviders')
-            ->signedInPage('oauth-connections', 'Connected accounts', order: 50)
-            ->migration(
-                dirname(__DIR__).'/database/migrations/2026_01_01_000002_create_oauth_identities_table.php',
-                fn () => $this->getOAuthFeature()->hasFeature(),
-            )
-            ->createsUsersWhen('oauth', fn () => $this->getOAuthFeature()->hasFeature() && $this->shouldCreateOAuthUserIfMissing())
-            ->sendsEmailsWhen('oauth', fn () => $this->getOAuthFeature()->hasFeature());
+            ->pageProps('login', 'oauth', fn (): array => ['oauthProviders' => $providers()])
+            ->pageProps('register', 'oauth', fn (): array => ['oauthProviders' => $providers()])
+            ->pageProps('confirm-password', 'oauth', fn (): array => ['oauthProviders' => $confirmationProviders()])
+            ->slot('login.before', 'oauth', inertia: 'OAuthError')
+            ->slot('login.after', 'oauth', livewire: $buttons($providers, 'Or continue with'), inertia: 'OAuthProviders')
+            ->slot('register.after', 'oauth', livewire: $buttons($providers, 'Or register with'), inertia: 'OAuthProviders')
+            ->slot('confirm-password.before', 'oauth', inertia: 'OAuthError')
+            ->slot('confirm-password.after', 'oauth', livewire: $buttons($confirmationProviders, 'Or confirm with'), inertia: 'OAuthProviders')
+            ->authenticatedPage('oauth-connections', 'Connected accounts', order: 50)
+            ->migration(dirname(__DIR__).'/database/migrations/2026_01_01_000800_create_oauth_identities_table.php', fn (): bool => $this->isEnabled())
+            // A provider the fortress no longer offers doesn't log anyone in.
+            ->loginMethod('oauth', fn (Model $user): bool => $this->isEnabled()
+                && array_intersect_key(app(OAuthIdentities::class)->linkedTo($this->fortress, $user), array_flip($this->getOAuthProviders())) !== [])
+            ->createsUsersWhen('oauth', fn (): bool => $this->isEnabled() && $this->shouldCreateOAuthUserIfMissing())
+            ->sendsEmailsWhen('oauth', fn (): bool => $this->isEnabled());
     }
 
     public function validate(Fortress $fortress): void
     {
         $oauth = $this->getOAuthFeature();
 
-        if ($oauth->hasFeature() && ! $this->socialiteIsInstalled()) {
-            throw OAuthConfigurationException::socialiteNotInstalled($fortress->getId());
-        }
-
-        if ($oauth->hasFeature()) {
+        if ($oauth->isEnabled()) {
             foreach ($this->getOAuthProviders() as $provider) {
-                $hasId = config("services.{$provider}.client_id") || config("services.{$provider}.key");
-                $hasSecret = config("services.{$provider}.client_secret") || config("services.{$provider}.secret");
+                if (! $this->isOAuthProviderConfigured($provider)) {
+                    $config = $this->getOAuthProviderOptions($provider)['config'];
 
-                if (! $hasId || ! $hasSecret) {
-                    throw OAuthProviderNotConfiguredException::make($fortress->getId(), $provider);
+                    throw OAuthConfigurationException::providerNotConfigured($fortress->getId(), $provider, is_string($config) ? $config : null);
                 }
             }
         }
 
-        if ($this->getOAuthConnectionsFeature()->hasFeature()) {
-            if (! $oauth->handlesSignedInReturns()) {
+        if ($this->getOAuthConnectionsFeature()->isEnabled()) {
+            if (! $oauth->handlesAuthenticatedReturns()) {
                 $action = $oauth->getRouteAction();
 
                 throw OAuthConfigurationException::connectionsNeedGuardianController($fortress->getId(), is_string($action) ? $action : get_debug_type($action));
             }
 
-            if (! $fortress->getPasswordConfirmationFeature()->hasFeature()) {
-                throw PasswordConfirmationConfigurationException::missing($fortress->getId(), 'oauthConnections');
-            }
+            $fortress->ensurePasswordConfirmation('oauthConnections');
         }
-    }
-
-    protected function socialiteIsInstalled(): bool
-    {
-        return class_exists(Socialite::class);
-    }
-
-    public function getFortress(): Fortress
-    {
-        return $this->fortress;
     }
 
     public function getOAuthFeature(): OAuthFeature
@@ -221,87 +171,133 @@ class OAuthPlugin extends AbstractPlugin
         return $this->fortress->getFeature(OAuthConnectionsFeature::class);
     }
 
-    public function oauthConnectionsUrl(): ?string
+    public function getOAuthConnectionsUrl(): ?string
     {
         return $this->getOAuthConnectionsFeature()->getUrl();
     }
 
     /**
-     * Only what is passed changes: calling it again keeps the rest. `connections` adds the page where the
-     * signed-in user links and unlinks the providers, which asks for the password to be confirmed first;
-     * the options prefixed by `connections` configure it, and turn it on too.
+     * Only what is passed changes: calling it again keeps the rest. `oauthConnections` adds the page where the
+     * logged-in user links and unlinks the providers, which asks for the password to be confirmed first;
+     * the options prefixed by `oauthConnections` configure it, and turn it on too.
+     *
+     * @param  string|Closure|array<int, string>|false|null  $oauthRouteAction
+     * @param  list<string>|null  $oauthCompleteRegistrationAliases
+     * @param  string|Closure|array<int, string>|false|null  $oauthConnectionsRouteAction
+     * @param  list<string>|null  $oauthConnectionsAliases
+     * @param  array<int|string, mixed>|null  $providers
      */
     public function configure(
-        string|Closure|array|false|null $routeAction = null,
-        ?string $routeSlug = null,
-        ?string $routeName = null,
-        string|Closure|null $response = null,
-        int|false|null $maxAttempts = null,
-        ?string $completeRegistrationRouteSlug = null,
-        ?string $completeRegistrationRouteName = null,
-        string|Closure|null $completeRegistrationResponse = null,
-        int|false|null $completeRegistrationMaxAttempts = null,
-        BackedEnum|string|null $completeRegistrationLayout = null,
+        ?bool $oauth = null,
+        string|Closure|array|false|null $oauthRouteAction = null,
+        ?string $oauthRouteSlug = null,
+        ?string $oauthRouteName = null,
+        string|Closure|null $oauthResponse = null,
+        int|false|null $oauthMaxAttempts = null,
+        ?string $oauthCompleteRegistrationRouteSlug = null,
+        ?string $oauthCompleteRegistrationRouteName = null,
+        string|Closure|null $oauthCompleteRegistrationResponse = null,
+        int|false|null $oauthCompleteRegistrationMaxAttempts = null,
+        BackedEnum|string|null $oauthCompleteRegistrationLayout = null,
+        ?array $oauthCompleteRegistrationAliases = null,
+        ?bool $oauthConnections = null,
+        string|Closure|array|false|null $oauthConnectionsRouteAction = null,
+        ?string $oauthConnectionsRouteSlug = null,
+        ?string $oauthConnectionsRouteName = null,
+        string|Closure|null $oauthConnectionsResponse = null,
+        int|false|null $oauthConnectionsMaxAttempts = null,
+        BackedEnum|string|null $oauthConnectionsLayout = null,
+        ?array $oauthConnectionsAliases = null,
         ?array $providers = null,
         OAuthEmailCollisionPolicy|string|null $emailCollisionPolicy = null,
         ?Closure $emailVerifiedUsing = null,
+        ?Closure $allowUsing = null,
+        ?Closure $userAttributesUsing = null,
         ?bool $createUserIfMissing = null,
         ?bool $storeTokens = null,
-        int|false|null $completeRegistrationExpireSeconds = null,
-        ?bool $connections = null,
-        string|Closure|array|false|null $connectionsRouteAction = null,
-        ?string $connectionsRouteSlug = null,
-        ?string $connectionsRouteName = null,
-        string|Closure|null $connectionsResponse = null,
-        int|false|null $connectionsMaxAttempts = null,
-        BackedEnum|string|null $connectionsLayout = null,
+        int|false|null $oauthCompleteRegistrationExpireSeconds = null,
     ): static {
-        // Only redirects: the page users may see is the one completing the registration.
-        $this->getOAuthFeature()->configure(
-            $routeAction,
-            $routeSlug,
-            $routeName,
-            $response,
-            $maxAttempts,
-            null,
-        );
+        // Only redirects taking `{provider}`, without a layout or aliases: the page users may see is the one completing the registration.
+        $this->configureFeature($this->getOAuthFeature(), $oauth, $oauthRouteAction, $oauthRouteSlug, $oauthRouteName, $oauthResponse, $oauthMaxAttempts);
+        // Part of logging in with a provider: it follows the `oauth` routes, with no toggle of its own.
+        $this->configureFeature($this->getOAuthCompleteRegistrationFeature(), null, null, $oauthCompleteRegistrationRouteSlug, $oauthCompleteRegistrationRouteName, $oauthCompleteRegistrationResponse, $oauthCompleteRegistrationMaxAttempts, $oauthCompleteRegistrationLayout, $oauthCompleteRegistrationAliases);
+        $this->configureFeature($this->getOAuthConnectionsFeature(), $oauthConnections, $oauthConnectionsRouteAction, $oauthConnectionsRouteSlug, $oauthConnectionsRouteName, $oauthConnectionsResponse, $oauthConnectionsMaxAttempts, $oauthConnectionsLayout, $oauthConnectionsAliases);
 
-        $this->getOAuthCompleteRegistrationFeature()->configure(
-            null,
-            $completeRegistrationRouteSlug,
-            $completeRegistrationRouteName,
-            $completeRegistrationResponse,
-            $completeRegistrationMaxAttempts,
-            $completeRegistrationLayout,
-        );
-
-        $connectionsOptions = [$connectionsRouteAction, $connectionsRouteSlug, $connectionsRouteName, $connectionsResponse, $connectionsMaxAttempts, $connectionsLayout];
-
-        if ($connections === false) {
-            $connectionsOptions[0] = false;
+        if (($normalizedProviders = $this->normalizeOAuthProviders($providers)) !== null) {
+            $this->oauthProviders = array_keys($normalizedProviders);
+            $this->oauthProviderOptions = $normalizedProviders;
         }
 
-        if ($connections !== null || array_filter($connectionsOptions, fn ($option) => $option !== null) !== []) {
-            $this->getOAuthConnectionsFeature()->configure(...$connectionsOptions);
-        }
-
-        $this->oauthProviders = $this->normalizeOAuthProviders($providers) ?? $this->oauthProviders;
         $this->oauthEmailCollisionPolicy = is_string($emailCollisionPolicy)
             ? OAuthEmailCollisionPolicy::tryFrom($emailCollisionPolicy) ?? throw OAuthConfigurationException::unknownEmailCollisionPolicy($this->fortress->getId(), $emailCollisionPolicy)
             : ($emailCollisionPolicy ?? $this->oauthEmailCollisionPolicy);
         $this->oauthEmailVerifiedUsing = $emailVerifiedUsing ?? $this->oauthEmailVerifiedUsing;
+        $this->oauthAllowUsing = $allowUsing ?? $this->oauthAllowUsing;
+        $this->oauthUserAttributesUsing = $userAttributesUsing ?? $this->oauthUserAttributesUsing;
         $this->oauthCreateUserIfMissing = $createUserIfMissing ?? $this->oauthCreateUserIfMissing;
         $this->oauthStoreTokens = $storeTokens ?? $this->oauthStoreTokens;
-        $this->oauthCompleteRegistrationExpireSeconds = $completeRegistrationExpireSeconds ?? $this->oauthCompleteRegistrationExpireSeconds;
+        $this->oauthCompleteRegistrationExpireSeconds = $oauthCompleteRegistrationExpireSeconds ?? $this->oauthCompleteRegistrationExpireSeconds;
 
         return $this;
     }
 
+    /**
+     * @return list<string>
+     */
     public function getOAuthProviders(): array
     {
         return $this->oauthProviders ?? [];
     }
 
+    /**
+     * The options of a provider given as `'google' => ['scopes' => [...], 'with' => [...]]`: sent on its redirect,
+     * and for a name of its own, the Socialite `driver` it uses, its `config` (`services.{name}` by default) and `label`.
+     *
+     * @return array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string}
+     */
+    public function getOAuthProviderOptions(string $provider): array
+    {
+        $provider = $this->normalizeOAuthProvider($provider);
+
+        return $this->oauthProviderOptions[$provider] ?? $this->normalizeOAuthProviderOptions($provider, []);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getOAuthProviderConfig(string $provider): array
+    {
+        $config = $this->getOAuthProviderOptions($provider)['config'];
+
+        return (array) (is_string($config) ? config($config) : $config);
+    }
+
+    /**
+     * Whether its config has the credentials: a client id, and a secret or, for drivers like Apple's that
+     * make the secret with it, a private key.
+     */
+    public function isOAuthProviderConfigured(string $provider): bool
+    {
+        $config = $this->getOAuthProviderConfig($provider);
+
+        return filled($config['client_id'] ?? $config['key'] ?? null)
+            && filled($config['client_secret'] ?? $config['secret'] ?? $config['private_key'] ?? null);
+    }
+
+    /**
+     * As users know it: its `label`, or the name of its driver.
+     */
+    public function getOAuthProviderLabel(string $provider): string
+    {
+        $options = $this->getOAuthProviderOptions($provider);
+
+        return $options['label'] ?? ProviderName::of($options['driver']);
+    }
+
+    /**
+     * @param  array<int|string, mixed>|null  $providers
+     * @return array<string, array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string}>|null
+     */
     protected function normalizeOAuthProviders(?array $providers): ?array
     {
         if ($providers === null) {
@@ -311,6 +307,8 @@ class OAuthPlugin extends AbstractPlugin
         $normalizedProviders = [];
 
         foreach ($providers as $index => $provider) {
+            [$provider, $options] = is_string($index) ? [$index, $provider] : [$provider, []];
+
             if (! is_string($provider) || blank($provider)) {
                 throw new InvalidArgumentException(
                     "OAuth providers must be a non-empty array of strings. Invalid value at index [{$index}]."
@@ -325,10 +323,49 @@ class OAuthPlugin extends AbstractPlugin
                 );
             }
 
-            $normalizedProviders[] = $normalizedProvider;
+            $normalizedProviders[$normalizedProvider] = $this->normalizeOAuthProviderOptions($normalizedProvider, $options);
         }
 
-        return array_values(array_unique($normalizedProviders));
+        return $normalizedProviders;
+    }
+
+    /**
+     * @return array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string}
+     */
+    protected function normalizeOAuthProviderOptions(string $provider, mixed $options): array
+    {
+        if (! is_array($options) || array_diff(array_keys($options), ['scopes', 'with', 'driver', 'config', 'label']) !== []) {
+            throw new InvalidArgumentException("The options of the OAuth provider [{$provider}] must be an array with [scopes], [with], [driver], [config] and [label].");
+        }
+
+        $driver = $options['driver'] ?? $provider;
+        $config = $options['config'] ?? "services.{$provider}";
+        $label = $options['label'] ?? null;
+
+        if (! is_string($driver) || blank($driver)) {
+            throw new InvalidArgumentException("The [driver] of the OAuth provider [{$provider}] must be the name of a Socialite driver.");
+        }
+
+        if (! is_array($config) && (! is_string($config) || blank($config))) {
+            throw new InvalidArgumentException("The [config] of the OAuth provider [{$provider}] must be a configuration key or an array.");
+        }
+
+        if ($label !== null && (! is_string($label) || blank($label))) {
+            throw new InvalidArgumentException("The [label] of the OAuth provider [{$provider}] must be a string.");
+        }
+
+        $scopes = $options['scopes'] ?? [];
+        $with = $options['with'] ?? [];
+
+        if (! is_array($scopes) || ! array_is_list($scopes) || array_filter($scopes, fn ($scope): bool => ! is_string($scope) || blank($scope)) !== []) {
+            throw new InvalidArgumentException("The [scopes] of the OAuth provider [{$provider}] must be a list of strings.");
+        }
+
+        if (! is_array($with) || array_filter(array_keys($with), is_int(...)) !== []) {
+            throw new InvalidArgumentException("The [with] of the OAuth provider [{$provider}] must be an array of parameters by name.");
+        }
+
+        return ['scopes' => $scopes, 'with' => $with, 'driver' => $driver, 'config' => $config, 'label' => $label];
     }
 
     public function hasOAuthProvider(string $provider): bool
@@ -342,17 +379,17 @@ class OAuthPlugin extends AbstractPlugin
     }
 
     /**
-     * Follows sign-up unless chosen: a fortress closed to sign-ups, like one whose accounts the application makes,
+     * Follows registration unless chosen: a fortress closed to registration, like one whose accounts the application makes,
      * must not let anyone with a provider account in.
      */
     public function shouldCreateOAuthUserIfMissing(): bool
     {
-        return $this->oauthCreateUserIfMissing ?? $this->fortress->getSignUpFeature()->hasFeature();
+        return $this->oauthCreateUserIfMissing ?? $this->fortress->getRegisterFeature()->isEnabled();
     }
 
     public function shouldStoreOAuthTokens(): bool
     {
-        return (bool) $this->oauthStoreTokens;
+        return $this->oauthStoreTokens;
     }
 
     public function getOAuthEmailCollisionPolicy(): OAuthEmailCollisionPolicy
@@ -365,6 +402,31 @@ class OAuthPlugin extends AbstractPlugin
         return $this->oauthEmailVerifiedUsing;
     }
 
+    public function getOAuthAllowUsing(): ?Closure
+    {
+        return $this->oauthAllowUsing;
+    }
+
+    public function getOAuthUserAttributesUsing(): ?Closure
+    {
+        return $this->oauthUserAttributesUsing;
+    }
+
+    /**
+     * The access token kept for the user (`storeTokens`), renewed with its refresh token when it expired.
+     * Null without one, or when the provider refused to renew it: the user then links the provider again.
+     */
+    public function getOAuthAccessToken(Model $user, string $provider): ?string
+    {
+        return app(OAuthTokens::class)->accessToken($this->fortress, $user, $this->normalizeOAuthProvider($provider));
+    }
+
+    /**
+     * New users complete it on its page: typing their identifier when `asksIdentifier`, made up otherwise from the
+     * `nickname`, `name` or `email`, and the fields of `registrationField()`.
+     *
+     * @param  array<array-key, mixed>  $attributes  Those of `userAttributesUsing`.
+     */
     public function startPendingOAuthRegistration(
         string $provider,
         string $providerUserId,
@@ -374,6 +436,9 @@ class OAuthPlugin extends AbstractPlugin
         ?string $accessToken = null,
         ?string $refreshToken = null,
         ?\DateTimeInterface $tokenExpiresAt = null,
+        ?string $nickname = null,
+        bool $asksIdentifier = true,
+        array $attributes = [],
     ): void {
         $this->oauthPendingRegistrationManager()->start($this->fortress,
             $provider,
@@ -384,9 +449,15 @@ class OAuthPlugin extends AbstractPlugin
             $accessToken,
             $refreshToken,
             $tokenExpiresAt,
+            $nickname,
+            $asksIdentifier,
+            $attributes,
         );
     }
 
+    /**
+     * @return array<string, mixed>|null
+     */
     public function getPendingOAuthRegistrationSession(): ?array
     {
         return $this->oauthPendingRegistrationManager()->get($this->fortress);
@@ -402,7 +473,7 @@ class OAuthPlugin extends AbstractPlugin
         $this->oauthPendingRegistrationManager()->clear($this->fortress);
     }
 
-    public function getOAuthPendingRegistrationSessionKey(): string
+    public function getPendingOAuthRegistrationSessionKey(): string
     {
         return $this->oauthSessionKey('pending-registration');
     }
@@ -413,18 +484,20 @@ class OAuthPlugin extends AbstractPlugin
     }
 
     /**
-     * A signed-in user sent to the provider, to link it (`link`) or to confirm who they are (`confirm`).
+     * A logged-in user sent to the provider, to link it (`link`) or to confirm who they are (`confirm`).
      */
     public function startPendingOAuthReturn(string $purpose, Model $user, string $provider): void
     {
-        app(SessionState::class)->put($this->oauthSessionKey('return'), [
+        app(SessionState::class)->start($this->oauthSessionKey('return'), [
             'purpose' => $purpose,
             'provider' => $provider,
-            'user_id' => $user->getAuthIdentifier(),
-            'started_at' => now()->timestamp,
+            'user_id' => UserAttributes::keyOf($user),
         ]);
     }
 
+    /**
+     * @return array<string, mixed>|null
+     */
     public function pullPendingOAuthReturn(string $purpose): ?array
     {
         $state = $this->getPendingOAuthReturn();
@@ -434,9 +507,12 @@ class OAuthPlugin extends AbstractPlugin
         return ($state['purpose'] ?? null) === $purpose ? $state : null;
     }
 
+    /**
+     * @return array<string, mixed>|null
+     */
     public function getPendingOAuthReturn(): ?array
     {
-        return app(SessionState::class)->getValid($this->oauthSessionKey('return'), static::RETURN_TTL);
+        return app(SessionState::class)->getUnexpired($this->oauthSessionKey('return'), static::RETURN_TTL);
     }
 
     protected function oauthSessionKey(string $suffix): string
@@ -444,8 +520,8 @@ class OAuthPlugin extends AbstractPlugin
         return "guardian.{$this->fortress->getId()}.oauth.{$suffix}";
     }
 
-    protected function oauthPendingRegistrationManager(): OAuthPendingRegistrationManager
+    protected function oauthPendingRegistrationManager(): PendingOAuthRegistrationManager
     {
-        return app(OAuthPendingRegistrationManager::class);
+        return app(PendingOAuthRegistrationManager::class);
     }
 }

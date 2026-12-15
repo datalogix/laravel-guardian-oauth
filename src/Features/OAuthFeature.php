@@ -10,15 +10,18 @@ use Datalogix\GuardianOAuth\Http\Controllers\OAuthController;
 use Datalogix\GuardianOAuth\Http\Middleware\RedirectIfAuthenticatedUnlessOAuthReturn;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
-use Datalogix\GuardianOAuth\Support\OAuth\ProviderName;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
 use InvalidArgumentException;
 
 class OAuthFeature extends Feature
 {
-    protected function defaultRouteAction()
+    protected function defaultRouteAction(): string
     {
         return OAuthController::class;
     }
@@ -43,9 +46,26 @@ class OAuthFeature extends Feature
         return 30;
     }
 
-    protected function pageName(): string
+    protected function page(): string
     {
         return 'oauth';
+    }
+
+    /**
+     * The buttons to log in, or register, with each provider.
+     *
+     * @return array<int, array{name: string, driver: string, label: string, url: string}>
+     */
+    public function getProviderLinks(): array
+    {
+        $providers = $this->isEnabled() ? OAuthPlugin::for($this->fortress)->getOAuthProviders() : [];
+
+        return array_map(fn (string $provider): array => [
+            'name' => $provider,
+            'driver' => OAuthPlugin::for($this->fortress)->getOAuthProviderOptions($provider)['driver'],
+            'label' => OAuthPlugin::for($this->fortress)->getOAuthProviderLabel($provider),
+            'url' => $this->getRedirectUrl($provider),
+        ], $providers);
     }
 
     /**
@@ -53,27 +73,11 @@ class OAuthFeature extends Feature
      *
      * @return array<string, string>
      */
-    /**
-     * The buttons to sign in, or up, with each provider.
-     *
-     * @return array<int, array{name: string, label: string, url: string}>
-     */
-    public function getProviderLinks(): array
-    {
-        $providers = $this->hasFeature() ? OAuthPlugin::for($this->fortress)->getOAuthProviders() : [];
-
-        return array_map(fn (string $provider) => [
-            'name' => $provider,
-            'label' => ProviderName::of($provider),
-            'url' => $this->getRedirectUrl($provider),
-        ], array_values($providers));
-    }
-
     public function getRedirectUrls(): array
     {
-        $providers = $this->hasFeature() ? OAuthPlugin::for($this->fortress)->getOAuthProviders() : [];
+        $providers = $this->isEnabled() ? OAuthPlugin::for($this->fortress)->getOAuthProviders() : [];
 
-        return array_combine($providers, array_map(fn (string $provider) => $this->getRedirectUrl($provider), $providers));
+        return array_combine($providers, array_map($this->getRedirectUrl(...), $providers));
     }
 
     public function getRedirectUrl(string $provider): string
@@ -87,10 +91,10 @@ class OAuthFeature extends Feature
     }
 
     /**
-     * A signed-in user comes back to the callback to link a provider or confirm who they are:
+     * A logged-in user comes back to the callback to link a provider or confirm who they are:
      * only Guardian's controller handles that.
      */
-    public function handlesSignedInReturns(): bool
+    public function handlesAuthenticatedReturns(): bool
     {
         $action = $this->getRouteAction();
 
@@ -99,9 +103,9 @@ class OAuthFeature extends Feature
 
     public function canConfirmPasswords(): bool
     {
-        return $this->hasFeature()
-            && $this->handlesSignedInReturns()
-            && $this->fortress->getPasswordConfirmationFeature()->hasFeature();
+        return $this->isEnabled()
+            && $this->handlesAuthenticatedReturns()
+            && $this->fortress->getConfirmPasswordFeature()->isEnabled();
     }
 
     public function getConfirmUrl(string $provider): ?string
@@ -112,7 +116,9 @@ class OAuthFeature extends Feature
     }
 
     /**
-     * @return array<int, array{name: string, label: string, url: string}>
+     * The buttons to confirm the password with each linked provider: posted, unlike those to log in.
+     *
+     * @return array<int, array{name: string, driver: string, label: string, url: ?string, method: string}>
      */
     public function confirmationProvidersFor(?Authenticatable $user): array
     {
@@ -122,11 +128,13 @@ class OAuthFeature extends Feature
 
         $linked = app(OAuthIdentities::class)->linkedTo($this->fortress, $user);
 
-        return array_values(array_map(fn (string $provider) => [
+        return array_values(array_map(fn (string $provider): array => [
             'name' => $provider,
-            'label' => ProviderName::of($provider),
+            'driver' => OAuthPlugin::for($this->fortress)->getOAuthProviderOptions($provider)['driver'],
+            'label' => OAuthPlugin::for($this->fortress)->getOAuthProviderLabel($provider),
             'url' => $this->getConfirmUrl($provider),
-        ], array_filter(OAuthPlugin::for($this->fortress)->getOAuthProviders(), fn (string $provider) => array_key_exists($provider, $linked))));
+            'method' => 'post',
+        ], array_filter(OAuthPlugin::for($this->fortress)->getOAuthProviders(), fn (string $provider): bool => array_key_exists($provider, $linked))));
     }
 
     public function registerRoutes(): void
@@ -138,7 +146,7 @@ class OAuthFeature extends Feature
         }
 
         Route::prefix(trim($this->getRouteSlug(), '/'))
-            ->group(function () use ($action) {
+            ->group(function () use ($action): void {
                 Route::get('{provider}/redirect', [$action, 'redirect'])
                     ->middleware(array_filter([RedirectIfAuthenticated::class, $this->throttleMiddleware()]))
                     ->where('provider', '[A-Za-z0-9_-]+')
@@ -149,9 +157,19 @@ class OAuthFeature extends Feature
                     ->where('provider', '[A-Za-z0-9_-]+')
                     ->name($this->getEndpointName('callback'));
 
+                // Providers answering with `response_mode=form_post`, like Apple, post the callback from their site:
+                // the session cookie isn't sent then, and a session started here would replace it.
+                Route::post('{provider}/callback', [OAuthController::class, 'formPostCallback'])
+                    // Laravel 13 checks the forgery with PreventRequestForgery, Laravel 12 with ValidateCsrfToken.
+                    ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, ValidateCsrfToken::class])
+                    ->middleware(array_filter([$this->throttleMiddleware()]))
+                    ->where('provider', '[A-Za-z0-9_-]+')
+                    ->name($this->getEndpointName('form-post-callback'));
+
                 if ($this->canConfirmPasswords()) {
-                    Route::get('{provider}/confirm', [OAuthController::class, 'confirm'])
-                        ->middleware(array_filter([...$this->fortress->getAuthMiddleware(), $this->throttleMiddleware()]))
+                    // Posted, with the CSRF token: another site must not confirm the password for its visitor.
+                    Route::post('{provider}/confirm', [OAuthController::class, 'confirm'])
+                        ->middleware(array_filter([...$this->fortress->getAuthenticatedMiddlewareBeforeRequirements(), $this->throttleMiddleware()]))
                         ->where('provider', '[A-Za-z0-9_-]+')
                         ->name($this->getEndpointName('confirm'));
                 }

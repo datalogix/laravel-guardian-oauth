@@ -7,37 +7,29 @@ use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianOAuth\Enums\OAuthEmailCollisionPolicy;
 use Datalogix\GuardianOAuth\Exceptions\OAuthConfigurationException;
 use Datalogix\GuardianOAuth\OAuthPlugin;
-use Datalogix\GuardianOAuth\Tests\TestCase;
 
-class OAuthRedirectUrlsTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [
-            Fortress::make()->basic()->emailVerification()->plugin(OAuthPlugin::make(providers: ['github'])),
-            Fortress::make()->admin()->emailVerification()->plugin(OAuthPlugin::make(providers: ['github'])),
-        ];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_the_buttons_of_a_fortress_link_to_its_own_routes(): void
-    {
-        $this->assertSame(
-            ['github' => url('/admin/oauth/github/redirect')],
-            OAuthPlugin::for(Guardian::getFortress('admin'))->getOAuthFeature()->getRedirectUrls(),
-        );
-    }
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [
+        Fortress::make()->basic()->emailVerification()->plugin(OAuthPlugin::make(providers: ['github'])),
+        Fortress::make()->admin()->emailVerification()->plugin(OAuthPlugin::make(providers: ['github'])),
+    ]);
+});
 
-    public function test_no_button_leads_anywhere_without_the_routes(): void
-    {
-        $this->assertSame([], OAuthPlugin::for(Fortress::make()->basic()->plugin(OAuthPlugin::make(routeAction: false, providers: ['github'])))->getOAuthFeature()->getRedirectUrls());
-    }
+test('the buttons of a fortress link to its own routes', function () {
+    expect(OAuthPlugin::for(Guardian::getFortress('admin'))->getOAuthFeature()->getRedirectUrls())
+        ->toBe(['github' => url('/admin/oauth/github/redirect')]);
+});
 
-    public function test_the_collision_policy_can_be_given_by_its_name(): void
-    {
-        $this->assertSame(OAuthEmailCollisionPolicy::LinkExisting, OAuthPlugin::for(Fortress::make()->basic()->plugin(OAuthPlugin::make(emailCollisionPolicy: 'link_existing')))->getOAuthEmailCollisionPolicy());
+test('no button leads anywhere without the routes', function () {
+    expect(OAuthPlugin::for(Fortress::make()->basic()->plugin(OAuthPlugin::make(oauthRouteAction: false, providers: ['github'])))->getOAuthFeature()->getRedirectUrls())->toBe([]);
+});
 
-        $this->expectException(OAuthConfigurationException::class);
+test('the collision policy can be given by its name', function () {
+    expect(OAuthPlugin::for(Fortress::make()->basic()->plugin(OAuthPlugin::make(emailCollisionPolicy: 'link_existing')))->getOAuthEmailCollisionPolicy())->toBe(OAuthEmailCollisionPolicy::LinkExisting);
 
-        Fortress::make()->basic()->plugin(OAuthPlugin::make(emailCollisionPolicy: 'merge'));
-    }
-}
+    $this->expectException(OAuthConfigurationException::class);
+
+    Fortress::make()->basic()->plugin(OAuthPlugin::make(emailCollisionPolicy: 'merge'));
+});

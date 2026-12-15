@@ -2,7 +2,7 @@
 
 namespace Datalogix\GuardianOAuth\Framework\Livewire\Pages;
 
-use Datalogix\Guardian\Contracts\Identifier;
+use Datalogix\Guardian\Contracts\IdentifierType;
 use Datalogix\Guardian\Framework\Livewire\Pages\Page;
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianOAuth\Actions\CompleteOAuthRegistration as CompleteOAuthRegistrationAction;
@@ -16,23 +16,37 @@ class OAuthCompleteRegistration extends Page
     protected string $pageName = 'oauth-complete-registration';
 
     #[Locked]
-    public Identifier $identifierKey;
+    public IdentifierType $identifierType;
 
-    public string $login = '';
+    public string $identifier = '';
 
+    /**
+     * Those of `registrationField()`, by name, with their inputs in the `register.fields` slot.
+     *
+     * @var array<string, mixed>
+     */
+    public array $fields = [];
+
+    /**
+     * @return void
+     */
     public function mount()
     {
-        $this->identifierKey = Guardian::getIdentifierKey();
+        $this->identifierType = Guardian::getIdentifierType();
+        $this->fields = array_fill_keys(array_keys(Guardian::getRegistrationFields()), null);
     }
 
+    /**
+     * @return mixed
+     */
     public function submit()
     {
         $action = app(CompleteOAuthRegistrationAction::class);
-        $data = $this->validate($action::rules());
+        $data = $this->validate($action::rules(), [], $action::validationAttributes());
 
         $result = $action($data);
 
-        return Guardian::respondToAuthenticationFlow($result, OAuthPlugin::get()->getOAuthFeature()->getResponse());
+        return $result->toResponse(OAuthPlugin::get()->getOAuthFeature()->getResponse());
     }
 
     protected function getViewData(): array
@@ -42,6 +56,7 @@ class OAuthCompleteRegistration extends Page
         return [
             'provider' => Arr::get($pending, 'provider'),
             'email' => Arr::get($pending, 'email'),
+            'asksIdentifier' => CompleteOAuthRegistrationAction::asksIdentifierFor($pending),
         ];
     }
 }

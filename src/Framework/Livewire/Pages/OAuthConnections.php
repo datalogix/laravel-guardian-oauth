@@ -5,17 +5,18 @@ namespace Datalogix\GuardianOAuth\Framework\Livewire\Pages;
 use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
 use Datalogix\Guardian\Framework\Livewire\Pages\Page;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
 use Datalogix\GuardianOAuth\Actions\UnlinkOAuthProvider;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Session;
 
 class OAuthConnections extends Page
 {
     // The class name would make it o-auth-connections.
     protected string $pageName = 'oauth-connections';
 
+    /**
+     * @return mixed
+     */
     public function unlink(string $provider)
     {
         $user = Guardian::user();
@@ -27,15 +28,11 @@ class OAuthConnections extends Page
         try {
             $unlinked = app(UnlinkOAuthProvider::class)($user, $provider);
         } catch (PasswordConfirmationException $exception) {
-            $url = Guardian::passwordConfirmationUrl() ?? throw $exception;
-
-            Session::put('url.intended', OAuthPlugin::get()->oauthConnectionsUrl());
-
-            return Redirector::redirect($url);
+            return Guardian::redirectToPasswordConfirmation($exception, OAuthPlugin::get()->getOAuthConnectionsUrl());
         }
 
         if ($unlinked) {
-            return app(OAuthPlugin::get()->getOAuthConnectionsFeature()->getResponse(), ['provider' => $provider, 'linked' => false]);
+            return OAuthPlugin::get()->getOAuthConnectionsFeature()->makeResponse(['provider' => $provider, 'linked' => false]);
         }
     }
 

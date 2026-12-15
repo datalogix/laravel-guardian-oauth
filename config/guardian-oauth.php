@@ -3,11 +3,13 @@
 return [
 
     /**
-     * 📋 Identities Table.
+     * 📋 Tables.
      *
-     * The providers linked to each user, on the `guardian.database_connection`.
-     * Don't rename it after migrating: the rollback reads this name.
+     * The tables of the plugin, on the `guardian.database_connection`: `identities` keeps the providers
+     * linked to each user. Don't rename them after migrating: the rollback reads these names.
      */
-    'table' => 'oauth_identities',
+    'tables' => [
+        'identities' => 'guardian_oauth_identities',
+    ],
 
 ];

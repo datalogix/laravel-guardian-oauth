@@ -1,49 +1,73 @@
 <script setup lang="ts">
-import { router, usePage } from '@inertiajs/vue3'
-import { computed, ref } from 'vue'
-import Alert from './components/Alert.vue'
-import SignedInLayout from './components/SignedInLayout.vue'
-import type { OAuthConnection } from './components/oauth'
-import type { PageErrors } from './components/types'
-import { useTranslator } from './components/translate'
+import { router, usePage } from "@inertiajs/vue3";
+import { computed, ref } from "vue";
+import Alert from "./components/Alert.vue";
+import AuthenticatedLayout from "./components/AuthenticatedLayout.vue";
+import type { OAuthConnection } from "./components/oauth";
+import { useTranslator } from "./components/useTranslator";
 
-const t = useTranslator()
+const t = useTranslator();
 
 defineProps<{
-    connections: OAuthConnection[]
-    status: string | null
-}>()
+    connections: OAuthConnection[];
+    status: string | null;
+}>();
 
-const page = usePage<{ errors: PageErrors }>()
-const providerError = computed(() => page.props.errors?.oauth)
-const busy = ref(false)
+const page = usePage();
+const providerError = computed(() => page.props.errors?.oauth);
+const busy = ref(false);
+
+function link(connection: OAuthConnection) {
+    router.post(
+        connection.linkUrl,
+        {},
+        {
+            onStart: () => (busy.value = true),
+            onFinish: () => (busy.value = false),
+        },
+    );
+}
 
 function unlink(connection: OAuthConnection) {
-    if (window.confirm(t('Unlink your :provider account?', { provider: connection.label }))) {
+    if (
+        window.confirm(
+            t("Unlink your :provider account?", { provider: connection.label }),
+        )
+    ) {
         router.delete(connection.unlinkUrl, {
             preserveScroll: true,
             onStart: () => (busy.value = true),
             onFinish: () => (busy.value = false),
-        })
+        });
     }
 }
 </script>
 
 <template>
-    <SignedInLayout
+    <AuthenticatedLayout
         :title="t('Connected accounts')"
-        :description="t('Link the accounts you use to sign in, or remove them.')"
+        :description="t('Link the accounts you use to log in, or remove them.')"
         :status="status"
         wide
     >
-        <Alert v-if="providerError" variant="error">{{ providerError }}</Alert>
+        <Alert v-if="providerError" variant="danger">{{ providerError }}</Alert>
 
         <ul class="divide-y divide-zinc-200 dark:divide-zinc-700">
-            <li v-for="connection in connections" :key="connection.provider" class="flex items-center justify-between gap-4 py-3 text-sm">
+            <li
+                v-for="connection in connections"
+                :key="connection.provider"
+                class="flex items-center justify-between gap-4 py-3 text-sm"
+            >
                 <div>
-                    <p class="font-medium text-zinc-900 dark:text-zinc-100">{{ connection.label }}</p>
+                    <p class="font-medium text-zinc-900 dark:text-zinc-100">
+                        {{ connection.label }}
+                    </p>
                     <p class="text-zinc-600 dark:text-zinc-400">
-                        {{ connection.linked ? (connection.email ?? t('Linked')) : t('Not linked') }}
+                        {{
+                            connection.linked
+                                ? (connection.email ?? t("Linked"))
+                                : t("Not linked")
+                        }}
                     </p>
                 </div>
 
@@ -54,16 +78,18 @@ function unlink(connection: OAuthConnection) {
                     class="text-red-600 underline underline-offset-4 hover:no-underline disabled:opacity-60 dark:text-red-400"
                     @click="unlink(connection)"
                 >
-                    {{ t('Unlink') }}
+                    {{ t("Unlink") }}
                 </button>
-                <a
+                <button
                     v-else
-                    :href="connection.linkUrl"
-                    class="font-medium text-zinc-900 underline underline-offset-4 hover:no-underline dark:text-zinc-100"
+                    type="button"
+                    :disabled="busy"
+                    class="font-medium text-zinc-900 underline underline-offset-4 hover:no-underline disabled:opacity-60 dark:text-zinc-100"
+                    @click="link(connection)"
                 >
-                    {{ t('Link account') }}
-                </a>
+                    {{ t("Link account") }}
+                </button>
             </li>
         </ul>
-    </SignedInLayout>
+    </AuthenticatedLayout>
 </template>

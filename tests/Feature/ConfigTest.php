@@ -4,53 +4,47 @@ namespace Datalogix\GuardianOAuth\Tests\Feature;
 
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
-use Datalogix\GuardianOAuth\Tests\TestCase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
-class ConfigTest extends TestCase
-{
-    public function test_the_tables_can_be_renamed(): void
-    {
-        // An application has one set of tables, and index names are database-wide.
-        Schema::drop('oauth_identities');
+test('the tables can be renamed', function () {
+    // An application has one set of tables, and index names are database-wide.
+    Schema::drop('guardian_oauth_identities');
 
-        config(['guardian-oauth.table' => 'guardian_oauth_identities']);
+    config(['guardian-oauth.tables.identities' => 'custom_oauth_identities']);
 
-        [$oauthIdentities] = $this->packageMigrationPaths();
-        (require $oauthIdentities)->up();
+    [$oauthIdentities] = $this->packageMigrationPaths();
+    (require $oauthIdentities)->up();
 
-        $this->assertTrue(Schema::hasTable('guardian_oauth_identities'));
+    expect(Schema::hasTable('custom_oauth_identities'))->toBeTrue();
 
-        app(OAuthIdentities::class)->link(Guardian::getCurrentOrDefaultFortress(), $this->createUser(), 'github', '123');
+    app(OAuthIdentities::class)->link(Guardian::getCurrentOrDefaultFortress(), $this->createUser(), 'github', '123');
 
-        $this->assertDatabaseHas('guardian_oauth_identities', ['provider' => 'github', 'provider_user_id' => '123']);
+    $this->assertDatabaseHas('custom_oauth_identities', ['provider' => 'github', 'provider_user_id' => '123']);
 
-        (require $oauthIdentities)->down();
+    (require $oauthIdentities)->down();
 
-        $this->assertFalse(Schema::hasTable('guardian_oauth_identities'));
-    }
+    expect(Schema::hasTable('custom_oauth_identities'))->toBeFalse();
+});
 
-    public function test_guardians_tables_can_live_on_another_connection(): void
-    {
-        config([
-            'database.connections.guardian' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
-            'guardian.database_connection' => 'guardian',
-        ]);
+test("guardian's tables can live on another connection", function () {
+    config([
+        'database.connections.guardian' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
+        'guardian.database_connection' => 'guardian',
+    ]);
 
-        [$oauthIdentities] = $this->packageMigrationPaths();
-        (require $oauthIdentities)->up();
+    [$oauthIdentities] = $this->packageMigrationPaths();
+    (require $oauthIdentities)->up();
 
-        $this->assertTrue(Schema::connection('guardian')->hasTable('oauth_identities'));
+    expect(Schema::connection('guardian')->hasTable('guardian_oauth_identities'))->toBeTrue();
 
-        app(OAuthIdentities::class)->link(Guardian::getCurrentOrDefaultFortress(), $this->createUser(), 'github', '123');
+    app(OAuthIdentities::class)->link(Guardian::getCurrentOrDefaultFortress(), $this->createUser(), 'github', '123');
 
-        $this->assertSame(1, DB::connection('guardian')->table('oauth_identities')->where('provider_user_id', '123')->count());
-        $this->assertDatabaseCount('oauth_identities', 0);
+    expect(DB::connection('guardian')->table('guardian_oauth_identities')->where('provider_user_id', '123')->count())->toBe(1);
+    $this->assertDatabaseCount('guardian_oauth_identities', 0);
 
-        (require $oauthIdentities)->down();
+    (require $oauthIdentities)->down();
 
-        $this->assertFalse(Schema::connection('guardian')->hasTable('oauth_identities'));
-        $this->assertTrue(Schema::hasTable('oauth_identities'));
-    }
-}
+    expect(Schema::connection('guardian')->hasTable('guardian_oauth_identities'))->toBeFalse();
+    expect(Schema::hasTable('guardian_oauth_identities'))->toBeTrue();
+});

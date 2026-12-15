@@ -8,64 +8,54 @@ use Datalogix\GuardianOAuth\Exceptions\OAuthConfigurationException;
 use Datalogix\GuardianOAuth\Http\Controllers\OAuthController;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Tests\Fixtures\CustomOAuthController;
-use Datalogix\GuardianOAuth\Tests\TestCase;
 use InvalidArgumentException;
 
-class OAuthFeatureRouteActionTest extends TestCase
-{
-    public function test_register_routes_rejects_a_closure_route_action(): void
-    {
-        $fortress = Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'], routeAction: fn () => null));
+test('registering the routes rejects a closure route action', function () {
+    $fortress = Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'], oauthRouteAction: fn () => null));
 
-        $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('cannot handle both the redirect and callback routes');
+    $this->expectException(InvalidArgumentException::class);
+    $this->expectExceptionMessage('cannot handle both the redirect and callback routes');
 
-        OAuthPlugin::for($fortress)->getOAuthFeature()->registerRoutes();
-    }
+    OAuthPlugin::for($fortress)->getOAuthFeature()->registerRoutes();
+});
 
-    public function test_register_routes_rejects_an_array_route_action(): void
-    {
-        $fortress = Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'], routeAction: [OAuthController::class, 'redirect']));
+test('registering the routes rejects an array route action', function () {
+    $fortress = Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'], oauthRouteAction: [OAuthController::class, 'redirect']));
 
-        $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('must be a single controller class name');
+    $this->expectException(InvalidArgumentException::class);
+    $this->expectExceptionMessage('must be a single controller class name');
 
-        OAuthPlugin::for($fortress)->getOAuthFeature()->registerRoutes();
-    }
+    OAuthPlugin::for($fortress)->getOAuthFeature()->registerRoutes();
+});
 
-    public function test_guardians_controller_and_its_subclasses_handle_signed_in_returns(): void
-    {
-        $subclass = get_class(new class extends OAuthController {});
+test("guardian's controller and its subclasses handle authenticated returns", function () {
+    $subclass = (new class extends OAuthController {})::class;
 
-        $this->assertTrue(OAuthPlugin::for(Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'])))->getOAuthFeature()->handlesSignedInReturns());
-        $this->assertTrue(OAuthPlugin::for(Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'], routeAction: $subclass)))->getOAuthFeature()->handlesSignedInReturns());
-    }
+    expect(OAuthPlugin::for(Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'])))->getOAuthFeature()->handlesAuthenticatedReturns())->toBeTrue();
+    expect(OAuthPlugin::for(Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'], oauthRouteAction: $subclass)))->getOAuthFeature()->handlesAuthenticatedReturns())->toBeTrue();
+});
 
-    public function test_a_controller_of_its_own_offers_no_password_confirmation_with_the_provider(): void
-    {
-        $fortress = Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'], routeAction: CustomOAuthController::class));
+test('a controller of its own offers no password confirmation with the provider', function () {
+    $fortress = Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github'], oauthRouteAction: CustomOAuthController::class));
 
-        $this->assertFalse(OAuthPlugin::for($fortress)->getOAuthFeature()->canConfirmPasswords());
-        $this->assertNull(OAuthPlugin::for($fortress)->getOAuthFeature()->getConfirmUrl('github'));
-        $this->assertSame([], OAuthPlugin::for($fortress)->getOAuthFeature()->confirmationProvidersFor($this->createUser()));
-    }
+    expect(OAuthPlugin::for($fortress)->getOAuthFeature()->canConfirmPasswords())->toBeFalse();
+    expect(OAuthPlugin::for($fortress)->getOAuthFeature()->getConfirmUrl('github'))->toBeNull();
+    expect(OAuthPlugin::for($fortress)->getOAuthFeature()->confirmationProvidersFor($this->createUser()))->toBe([]);
+});
 
-    public function test_connections_with_a_controller_of_its_own_are_refused(): void
-    {
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->basic()->emailVerification(isRequired: false)->plugin(OAuthPlugin::make(providers: ['github'], routeAction: CustomOAuthController::class, connections: true)));
+test('connections with a controller of its own are refused', function () {
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->basic()->emailVerification(isRequired: false)->plugin(OAuthPlugin::make(providers: ['github'], oauthRouteAction: CustomOAuthController::class, oauthConnections: true)));
 
-        $this->expectException(OAuthConfigurationException::class);
-        $this->expectExceptionMessage(CustomOAuthController::class);
+    $this->expectException(OAuthConfigurationException::class);
+    $this->expectExceptionMessage(OAuthConfigurationException::connectionsNeedGuardianController('default', CustomOAuthController::class)->getMessage());
 
-        $registry->validate();
-    }
+    $registry->validate();
+});
 
-    public function test_completing_a_registration_is_off_while_oauth_is_off(): void
-    {
-        $fortress = Fortress::make()->basic()->plugin(OAuthPlugin::make(routeAction: false));
+test('completing a registration is off while oauth is off', function () {
+    $fortress = Fortress::make()->basic()->plugin(OAuthPlugin::make(oauthRouteAction: false));
 
-        $this->assertFalse(OAuthPlugin::for($fortress)->getOAuthFeature()->hasFeature());
-        $this->assertFalse(OAuthPlugin::for($fortress)->getOAuthCompleteRegistrationFeature()->hasFeature());
-    }
-}
+    expect(OAuthPlugin::for($fortress)->getOAuthFeature()->isEnabled())->toBeFalse();
+    expect(OAuthPlugin::for($fortress)->getOAuthCompleteRegistrationFeature()->isEnabled())->toBeFalse();
+});

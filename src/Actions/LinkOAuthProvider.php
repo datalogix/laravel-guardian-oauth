@@ -3,21 +3,21 @@
 namespace Datalogix\GuardianOAuth\Actions;
 
 use Datalogix\Guardian\Guardian;
+use Datalogix\Guardian\Support\Database\UserAttributes;
+use Datalogix\GuardianOAuth\Actions\Concerns\CallsOAuthProvider;
 use Datalogix\GuardianOAuth\Actions\Concerns\ResolvesOAuthProvider;
 use Datalogix\GuardianOAuth\Enums\OAuthAccountEvent;
 use Datalogix\GuardianOAuth\Exceptions\OAuthException;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthTokenPayload;
-use Datalogix\GuardianOAuth\Support\OAuth\ProviderName;
 use Datalogix\GuardianOAuth\Support\OAuth\SocialiteDriverResolver;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
-use Laravel\Socialite\Contracts\User as ProviderUser;
-use Throwable;
 
 class LinkOAuthProvider
 {
+    use CallsOAuthProvider;
     use ResolvesOAuthProvider;
 
     public function __construct(
@@ -32,7 +32,7 @@ class LinkOAuthProvider
         $pending = OAuthPlugin::get()->pullPendingOAuthReturn('link');
 
         // Started by this user, for this provider: a callback alone must not link anything.
-        if (! $pending || $pending['provider'] !== $provider || (string) $pending['user_id'] !== (string) $user->getAuthIdentifier()) {
+        if (! $pending || $pending['provider'] !== $provider || (string) $pending['user_id'] !== UserAttributes::keyOf($user)) {
             throw OAuthException::returnNotPending();
         }
 
@@ -43,9 +43,9 @@ class LinkOAuthProvider
             throw OAuthException::unableToAuthenticate();
         }
 
-        $tokens = OAuthPlugin::get()->shouldStoreOAuthTokens()
-            ? $this->oauthTokenPayload->fromProviderUser($oauthUser)
-            : ['access_token' => null, 'refresh_token' => null, 'token_expires_at' => null];
+        $this->ensureOAuthUserIsAllowed($provider, $oauthUser);
+
+        $tokens = $this->oauthTokenPayload->toStore(Guardian::getCurrentOrDefaultFortress(), $oauthUser);
 
         $existing = $this->oauthIdentities->find(Guardian::getCurrentOrDefaultFortress(), $user, $provider);
         $alreadyLinked = $existing !== null && (string) $existing['provider_user_id'] === $providerUserId;
@@ -72,21 +72,10 @@ class LinkOAuthProvider
         // Authorized again, the same account only refreshes what is kept about it.
         if (! $alreadyLinked) {
             Guardian::recordAccountEvent($user, OAuthAccountEvent::OAuthLinked, [
-                'provider' => ProviderName::of($provider),
+                'provider' => OAuthPlugin::get()->getOAuthProviderLabel($provider),
             ]);
         }
 
         return $provider;
-    }
-
-    protected function retrieveOAuthUser(string $provider): ProviderUser
-    {
-        try {
-            return $this->driverResolver->resolve($provider, OAuthPlugin::get()->getOAuthFeature()->getCallbackUrl($provider))->user();
-        } catch (Throwable $exception) {
-            report($exception);
-
-            throw OAuthException::unableToAuthenticate();
-        }
     }
 }

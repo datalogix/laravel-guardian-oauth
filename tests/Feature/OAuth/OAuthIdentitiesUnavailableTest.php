@@ -4,58 +4,48 @@ namespace Datalogix\GuardianOAuth\Tests\Feature\OAuth;
 
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
-use Datalogix\GuardianOAuth\Tests\TestCase;
 use Illuminate\Support\Facades\Schema;
 
-class OAuthIdentitiesUnavailableTest extends TestCase
-{
-    protected OAuthIdentities $identities;
+beforeEach(function () {
+    // An app that never enabled OAuth: the migration never ran.
+    Schema::dropIfExists('guardian_oauth_identities');
 
-    protected function setUp(): void
-    {
-        parent::setUp();
+    $this->identities = app(OAuthIdentities::class);
+    $this->fortress = Guardian::getCurrentOrDefaultFortress();
+});
 
-        // An app that never enabled OAuth: the migration never ran.
-        Schema::dropIfExists('oauth_identities');
+it('is not available without the table', function () {
+    expect($this->identities->isAvailable())->toBeFalse();
+});
 
-        $this->identities = new OAuthIdentities;
-    }
+it('finds no authenticatable id', function () {
+    expect($this->identities->findAuthenticatableId($this->fortress, 'github', 'gh-1', 'App\\Models\\User'))->toBeNull();
+});
 
-    protected function fortress()
-    {
-        return Guardian::getCurrentOrDefaultFortress();
-    }
+it('links nothing', function () {
+    $this->identities->link($this->fortress, $this->createUser(), 'github', 'gh-1');
 
-    public function test_is_available_is_false_without_the_table(): void
-    {
-        $this->assertFalse($this->identities->isAvailable());
-    }
+    expect(Schema::hasTable('guardian_oauth_identities'))->toBeFalse();
+});
 
-    public function test_find_authenticatable_id_returns_null(): void
-    {
-        $this->assertNull($this->identities->findAuthenticatableId($this->fortress(), 'github', 'gh-1', 'App\\Models\\User'));
-    }
+it('finds no identity', function () {
+    expect($this->identities->find($this->fortress, $this->createUser(), 'github'))->toBeNull();
+});
 
-    public function test_link_is_a_no_op(): void
-    {
-        $this->identities->link($this->fortress(), $this->createUser(), 'github', 'gh-1');
+it('lists no linked identity', function () {
+    expect($this->identities->linkedTo($this->fortress, $this->createUser()))->toBe([]);
+});
 
-        $this->assertFalse(Schema::hasTable('oauth_identities'));
+it('unlinks nothing', function () {
+    expect($this->identities->unlink($this->fortress, $this->createUser(), 'github'))->toBeFalse();
+});
 
-    }
+it('updates no token', function () {
+    $this->identities->updateTokens($this->fortress, $this->createUser(), 'github', 'access', 'refresh', now()->addHour());
 
-    public function test_find_returns_null(): void
-    {
-        $this->assertNull($this->identities->find($this->fortress(), $this->createUser(), 'github'));
-    }
+    expect(Schema::hasTable('guardian_oauth_identities'))->toBeFalse();
+});
 
-    public function test_linked_to_returns_an_empty_array(): void
-    {
-        $this->assertSame([], $this->identities->linkedTo($this->fortress(), $this->createUser()));
-    }
-
-    public function test_unlink_returns_false(): void
-    {
-        $this->assertFalse($this->identities->unlink($this->fortress(), $this->createUser(), 'github'));
-    }
-}
+it('forgets no token', function () {
+    expect($this->identities->forgetTokens($this->createUser()))->toBe(0);
+});

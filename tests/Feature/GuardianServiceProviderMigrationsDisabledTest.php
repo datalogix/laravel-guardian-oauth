@@ -4,26 +4,17 @@ namespace Datalogix\GuardianOAuth\Tests\Feature;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\GuardianOAuth\OAuthPlugin;
-use Datalogix\GuardianOAuth\Tests\TestCase;
 
-class GuardianServiceProviderMigrationsDisabledTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->emailVerification()->plugin(OAuthPlugin::make(providers: ['github']))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    protected function getEnvironmentSetUp($app): void
-    {
-        parent::getEnvironmentSetUp($app);
+defineEnvironment(function ($app) {
+    $app['config']->set('guardian.migrations', false);
 
-        $app['config']->set('guardian.migrations', false);
-    }
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->emailVerification()->plugin(OAuthPlugin::make(providers: ['github']))]);
+});
 
-    public function test_the_migrations_are_not_loaded_when_disabled(): void
-    {
-        $paths = implode('|', $this->app->make('migrator')->paths());
+test('the migrations are not loaded when disabled', function () {
+    $paths = implode('|', $this->loadedMigrations());
 
-        $this->assertStringNotContainsString('create_oauth_identities_table', $paths);
-    }
-}
+    expect($paths)->not->toContain('create_oauth_identities_table');
+});

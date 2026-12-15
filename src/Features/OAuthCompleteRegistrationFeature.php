@@ -10,11 +10,6 @@ use Datalogix\GuardianOAuth\OAuthPlugin;
 
 class OAuthCompleteRegistrationFeature extends Feature
 {
-    protected function defaultRouteAction()
-    {
-        return $this->resolveComponent('oauth-complete-registration');
-    }
-
     protected function defaultRouteSlug(): string
     {
         return 'oauth/complete-registration';
@@ -35,14 +30,14 @@ class OAuthCompleteRegistrationFeature extends Feature
         return 5;
     }
 
-    protected function pageName(): string
+    protected function page(): string
     {
         return 'oauth-complete-registration';
     }
 
-    public function hasFeature(): bool
+    public function isEnabled(): bool
     {
-        return parent::hasFeature() && OAuthPlugin::for($this->fortress)->getOAuthFeature()->hasFeature();
+        return parent::isEnabled() && OAuthPlugin::for($this->fortress)->getOAuthFeature()->isEnabled();
     }
 
     public function registerRoutes(): void

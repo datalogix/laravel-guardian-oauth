@@ -3,8 +3,9 @@
 namespace Datalogix\GuardianOAuth\Http\Controllers;
 
 use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
+use Datalogix\Guardian\Framework\Inertia\InertiaAdapter;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Routing\Redirector;
 use Datalogix\GuardianOAuth\Actions\ConfirmPasswordWithOAuth;
 use Datalogix\GuardianOAuth\Actions\LinkOAuthProvider;
 use Datalogix\GuardianOAuth\Actions\OAuthCallback as OAuthCallbackAction;
@@ -13,11 +14,18 @@ use Datalogix\GuardianOAuth\Actions\StartOAuthConfirmation;
 use Datalogix\GuardianOAuth\Actions\StartOAuthLink;
 use Datalogix\GuardianOAuth\Exceptions\OAuthException;
 use Datalogix\GuardianOAuth\OAuthPlugin;
-use Illuminate\Support\Facades\Session;
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\RedirectResponse;
 
 class OAuthController
 {
+    /**
+     * @return RedirectResponse
+     */
     public function redirect(string $provider)
     {
         try {
@@ -28,9 +36,15 @@ class OAuthController
         }
     }
 
+    /**
+     * @return mixed
+     */
     public function callback(string $provider)
     {
-        if (Guardian::isAuthenticated()) {
+        $user = Guardian::user();
+
+        // A user the fortress keeps out may log in with another account.
+        if ($user instanceof Authenticatable && Guardian::canAccess($user)) {
             return (OAuthPlugin::get()->getPendingOAuthReturn()['purpose'] ?? null) === 'confirm'
                 ? $this->confirmCallback($provider)
                 : $this->linkCallback($provider);
@@ -39,7 +53,7 @@ class OAuthController
         try {
             $result = app(OAuthCallbackAction::class)($provider);
 
-            return Guardian::respondToAuthenticationFlow($result, OAuthPlugin::get()->getOAuthFeature()->getResponse());
+            return $result->toResponse(OAuthPlugin::get()->getOAuthFeature()->getResponse());
         } catch (ValidationException $exception) {
             // Also the second step refusing to start: going back would return to the provider.
             return Redirector::redirectToLogin()
@@ -47,53 +61,93 @@ class OAuthController
         }
     }
 
-    public function link(string $provider)
+    /**
+     * Carried to the callback as a navigation, which sends the session cookie that a post from the provider's site doesn't.
+     *
+     * @return RedirectResponse
+     */
+    public function formPostCallback(Request $request, string $provider)
+    {
+        abort_unless(OAuthPlugin::get()->hasOAuthProvider($provider), 404);
+
+        return redirect()->to(OAuthPlugin::get()->getOAuthFeature()->getCallbackUrl($provider).'?'.Arr::query($request->post()), 303);
+    }
+
+    /**
+     * @return mixed
+     */
+    public function link(Request $request, string $provider)
     {
         try {
-            return app(StartOAuthLink::class)(Guardian::user(), $provider);
+            return $this->leaveForProvider(app(StartOAuthLink::class)($this->user(), $provider), $request);
         } catch (PasswordConfirmationException $exception) {
-            $url = Guardian::passwordConfirmationUrl() ?? throw $exception;
-
-            Session::put('url.intended', OAuthPlugin::get()->getOAuthConnectionsFeature()->getLinkUrl($provider));
-
-            return Redirector::redirect($url);
+            // Back to the page, to link from there: coming back is a GET, which starts no link.
+            return Guardian::redirectToPasswordConfirmation($exception, (string) OAuthPlugin::get()->getOAuthConnectionsUrl());
         } catch (OAuthException $exception) {
-            return Redirector::redirect(OAuthPlugin::get()->oauthConnectionsUrl())
+            return Redirector::redirect(OAuthPlugin::get()->getOAuthConnectionsUrl())
                 ->withErrors($exception->errors());
         }
     }
 
-    public function confirm(string $provider)
+    /**
+     * @return mixed
+     */
+    public function confirm(Request $request, string $provider)
     {
         try {
-            return app(StartOAuthConfirmation::class)(Guardian::user(), $provider);
+            return $this->leaveForProvider(app(StartOAuthConfirmation::class)($this->user(), $provider), $request);
         } catch (OAuthException $exception) {
-            return Redirector::redirect(Guardian::passwordConfirmationUrl())
+            return Redirector::redirect(Guardian::getConfirmPasswordUrl())
                 ->withErrors($exception->errors());
         }
     }
 
+    /**
+     * An Inertia visit can't follow a redirect to the provider: the browser is told to go there.
+     */
+    protected function leaveForProvider(RedirectResponse $response, Request $request): mixed
+    {
+        return InertiaAdapter::adaptRedirect(redirect()->away($response->getTargetUrl()), $request);
+    }
+
+    /**
+     * @return mixed
+     */
     protected function confirmCallback(string $provider)
     {
         try {
-            app(ConfirmPasswordWithOAuth::class)(Guardian::user(), $provider);
+            app(ConfirmPasswordWithOAuth::class)($this->user(), $provider);
         } catch (OAuthException $exception) {
-            return Redirector::redirect(Guardian::passwordConfirmationUrl())
+            return Redirector::redirect(Guardian::getConfirmPasswordUrl())
                 ->withErrors($exception->errors());
         }
 
-        return app(Guardian::getPasswordConfirmationFeature()->getResponse());
+        return Guardian::getConfirmPasswordFeature()->makeResponse();
     }
 
+    /**
+     * @return mixed
+     */
     protected function linkCallback(string $provider)
     {
         try {
-            $provider = app(LinkOAuthProvider::class)(Guardian::user(), $provider);
+            $provider = app(LinkOAuthProvider::class)($this->user(), $provider);
         } catch (OAuthException $exception) {
-            return Redirector::redirect(OAuthPlugin::get()->oauthConnectionsUrl())
+            return Redirector::redirect(OAuthPlugin::get()->getOAuthConnectionsUrl())
                 ->withErrors($exception->errors());
         }
 
-        return app(OAuthPlugin::get()->getOAuthConnectionsFeature()->getResponse(), ['provider' => $provider, 'linked' => true]);
+        return OAuthPlugin::get()->getOAuthConnectionsFeature()->makeResponse(['provider' => $provider, 'linked' => true]);
+    }
+
+    /**
+     * Behind the `auth` middleware of the fortress.
+     */
+    private function user(): Model&Authenticatable
+    {
+        /** @var Model&Authenticatable $user */
+        $user = Guardian::user();
+
+        return $user;
     }
 }

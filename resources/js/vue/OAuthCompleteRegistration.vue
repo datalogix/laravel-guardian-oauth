@@ -1,30 +1,48 @@
 <script setup lang="ts">
-import { useForm, usePage } from '@inertiajs/vue3'
-import { computed } from 'vue'
-import Alert from './components/Alert.vue'
-import AuthLayout from './components/AuthLayout.vue'
-import Button from './components/Button.vue'
-import Field from './components/Field.vue'
-import type { IdentifierField, PageErrors } from './components/types'
-import { useTranslator } from './components/translate'
+import { useForm, usePage } from "@inertiajs/vue3";
+import { computed } from "vue";
+import Alert from "./components/Alert.vue";
+import AuthLayout from "./components/AuthLayout.vue";
+import Button from "./components/Button.vue";
+import GuardianSlot from "./components/GuardianSlot.vue";
+import IdentifierField from "./components/IdentifierField.vue";
+import {
+    RegisterFormProvider,
+    type RegisterFormData,
+} from "./components/registerForm";
+import type { IdentifierField as IdentifierFieldMetadata } from "./components/types";
+import { useTranslator } from "./components/useTranslator";
 
-const t = useTranslator()
+const t = useTranslator();
 
 const props = defineProps<{
-    identifier: IdentifierField
-    provider: string | null
-    email: string | null
-    status: string | null
-    endpoints: { submit: string }
-}>()
+    identifierField: IdentifierFieldMetadata;
+    provider: string | null;
+    email: string | null;
+    asksIdentifier: boolean;
+    fields: RegisterFormData["fields"];
+    status: string | null;
+    endpoints: { submit: string };
+}>();
 
-const form = useForm({ login: '' })
-// Of the account, not the login typed: taken meanwhile, or the registration expired.
-const page = usePage<{ errors: PageErrors }>()
-const accountError = computed(() => page.props.errors?.oauth)
+// The form of the registration, for the inputs of its fields: only the identifier and the fields are sent.
+const form = useForm<RegisterFormData>({
+    name: "",
+    identifier: "",
+    email: "",
+    password: "",
+    password_confirmation: "",
+    fields: props.fields,
+});
+
+// Of the account, not the identifier typed: taken meanwhile, or the registration expired.
+const page = usePage();
+const accountError = computed(() => page.props.errors?.oauth);
 
 function submit() {
-    form.post(props.endpoints.submit)
+    form.transform(({ identifier, fields }) =>
+        props.asksIdentifier ? { identifier, fields } : { fields },
+    ).post(props.endpoints.submit);
 }
 </script>
 
@@ -32,29 +50,34 @@ function submit() {
     <AuthLayout
         :title="t('Complete your registration')"
         :description="
-            t('Signed in with :provider as :email. We just need a bit more information to finish creating your account.', {
-                provider: provider ?? '',
-                email: email ?? '',
-            })
+            t(
+                'Logged in with :provider as :email. We just need a bit more information to finish creating your account.',
+                {
+                    provider: provider ?? '',
+                    email: email ?? '',
+                },
+            )
         "
         :status="status"
     >
-        <Alert v-if="accountError" variant="error">{{ accountError }}</Alert>
+        <Alert v-if="accountError" variant="danger">{{ accountError }}</Alert>
 
         <form class="space-y-4" @submit.prevent="submit">
-            <Field
-                v-model="form.login"
-                name="login"
-                :label="identifier.label"
-                :type="identifier.type"
-                :autocomplete="identifier.autocomplete"
-                :inputmode="identifier.inputmode"
-                :placeholder="identifier.placeholder"
-                :error="form.errors.login"
+            <IdentifierField
+                v-if="asksIdentifier"
+                v-model="form.identifier"
+                :field="identifierField"
+                :error="form.errors.identifier"
                 autofocus
             />
 
-            <Button type="submit" full :processing="form.processing">{{ t('Complete registration') }}</Button>
+            <RegisterFormProvider :form="form">
+                <GuardianSlot place="register.fields" />
+            </RegisterFormProvider>
+
+            <Button type="submit" full :processing="form.processing">{{
+                t("Complete registration")
+            }}</Button>
         </form>
     </AuthLayout>
 </template>

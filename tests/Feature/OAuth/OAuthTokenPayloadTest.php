@@ -2,73 +2,84 @@
 
 namespace Datalogix\GuardianOAuth\Tests\Feature\OAuth;
 
+use Datalogix\Guardian\Fortress;
+use Datalogix\Guardian\Guardian;
+use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthTokenPayload;
 use Datalogix\GuardianOAuth\Tests\Feature\OAuth\Concerns\MocksSocialite;
-use Datalogix\GuardianOAuth\Tests\TestCase;
 use Laravel\Socialite\Contracts\User as ProviderUser;
 use Laravel\Socialite\One\User as OAuthOneUser;
 use Laravel\Socialite\Two\User as OAuthTwoUser;
-use PHPUnit\Framework\Attributes\Group;
 
-#[Group('socialite')]
-class OAuthTokenPayloadTest extends TestCase
-{
-    use MocksSocialite;
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_it_extracts_the_payload_from_an_oauth2_user(): void
+uses(MocksSocialite::class);
+
+pest()->group('socialite');
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github']))]);
+});
+
+test('nothing is kept unless the fortress stores tokens', function () {
+    $payload = (new OAuthTokenPayload)->toStore(Guardian::getDefaultFortress(), $this->fakeSocialiteUser());
+
+    expect($payload)->toBe(['access_token' => null, 'refresh_token' => null, 'token_expires_at' => null]);
+});
+
+test('a token the key no longer opens is null', function () {
+    expect((new OAuthTokenPayload)->decrypt((new OAuthTokenPayload)->encrypt('secret')))->toBe('secret')
+        ->and((new OAuthTokenPayload)->decrypt('not-encrypted'))->toBeNull();
+});
+
+it('extracts the payload from an oauth2 user', function () {
+    $user = $this->fakeSocialiteUser(['token' => 'access-token', 'refreshToken' => 'refresh-token', 'expiresIn' => 3600]);
+
+    $payload = (new OAuthTokenPayload)->fromProviderUser($user);
+
+    expect($payload['access_token'])->toBe('access-token')
+        ->and($payload['refresh_token'])->toBe('refresh-token')
+        ->and($payload['token_expires_at'])->not->toBeNull()
+        ->and($payload['token_expires_at']->isFuture())->toBeTrue();
+});
+
+test('an oauth2 user without tokens gives an empty payload', function () {
+    $payload = (new OAuthTokenPayload)->fromProviderUser(new OAuthTwoUser);
+
+    expect($payload)->toBe(['access_token' => null, 'refresh_token' => null, 'token_expires_at' => null]);
+});
+
+test('an oauth1 user without a token gives an empty payload', function () {
+    $payload = (new OAuthTokenPayload)->fromProviderUser(new OAuthOneUser);
+
+    expect($payload)->toBe(['access_token' => null, 'refresh_token' => null, 'token_expires_at' => null]);
+});
+
+it('extracts the payload from an oauth1 user', function () {
+    $user = (new OAuthOneUser)->setToken('token-value', 'token-secret');
+
+    $payload = (new OAuthTokenPayload)->fromProviderUser($user);
+
+    expect($payload['access_token'])->toBe('token-value')
+        ->and($payload['refresh_token'])->toBeNull()
+        ->and($payload['token_expires_at'])->toBeNull();
+});
+
+it('returns an empty payload for an unrecognized provider user type', function () {
+    $user = new class implements ProviderUser
     {
-        $user = $this->fakeSocialiteUser(['token' => 'access-token', 'refreshToken' => 'refresh-token', 'expiresIn' => 3600]);
+        public function getId(): void {}
 
-        $payload = (new OAuthTokenPayload)->fromProviderUser($user);
+        public function getNickname(): void {}
 
-        $this->assertSame('access-token', $payload['access_token']);
-        $this->assertSame('refresh-token', $payload['refresh_token']);
-        $this->assertNotNull($payload['token_expires_at']);
-        $this->assertTrue($payload['token_expires_at']->isFuture());
-    }
+        public function getName(): void {}
 
-    public function test_an_oauth2_user_without_tokens_gives_an_empty_payload(): void
-    {
-        $payload = (new OAuthTokenPayload)->fromProviderUser(new OAuthTwoUser);
+        public function getEmail(): void {}
 
-        $this->assertSame(['access_token' => null, 'refresh_token' => null, 'token_expires_at' => null], $payload);
-    }
+        public function getAvatar(): void {}
+    };
 
-    public function test_an_oauth1_user_without_a_token_gives_an_empty_payload(): void
-    {
-        $payload = (new OAuthTokenPayload)->fromProviderUser(new OAuthOneUser);
+    $payload = (new OAuthTokenPayload)->fromProviderUser($user);
 
-        $this->assertSame(['access_token' => null, 'refresh_token' => null, 'token_expires_at' => null], $payload);
-    }
-
-    public function test_it_extracts_the_payload_from_an_oauth1_user(): void
-    {
-        $user = (new OAuthOneUser)->setToken('token-value', 'token-secret');
-
-        $payload = (new OAuthTokenPayload)->fromProviderUser($user);
-
-        $this->assertSame('token-value', $payload['access_token']);
-        $this->assertNull($payload['refresh_token']);
-        $this->assertNull($payload['token_expires_at']);
-    }
-
-    public function test_it_returns_an_empty_payload_for_an_unrecognized_provider_user_type(): void
-    {
-        $user = new class implements ProviderUser
-        {
-            public function getId() {}
-
-            public function getNickname() {}
-
-            public function getName() {}
-
-            public function getEmail() {}
-
-            public function getAvatar() {}
-        };
-
-        $payload = (new OAuthTokenPayload)->fromProviderUser($user);
-
-        $this->assertSame(['access_token' => null, 'refresh_token' => null, 'token_expires_at' => null], $payload);
-    }
-}
+    expect($payload)->toBe(['access_token' => null, 'refresh_token' => null, 'token_expires_at' => null]);
+});

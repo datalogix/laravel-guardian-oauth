@@ -3,13 +3,14 @@
 namespace Datalogix\GuardianOAuth\Actions;
 
 use Closure;
-use Datalogix\Guardian\Actions\Concerns\CreatesAuthenticatableUser;
-use Datalogix\Guardian\Actions\Concerns\HasModelColumns;
-use Datalogix\Guardian\Enums\IdentifierKey;
+use Datalogix\Guardian\Enums\Identifier;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Support\AuthenticationFlowResult;
-use Datalogix\Guardian\Support\PostAuthenticationFlow;
-use Datalogix\Guardian\Support\UserAttributes;
+use Datalogix\Guardian\Support\Database\UserAttributes;
+use Datalogix\Guardian\Support\Flow\LoginAttempt;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlow;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlowResult;
+use Datalogix\GuardianOAuth\Actions\Concerns\CallsOAuthProvider;
+use Datalogix\GuardianOAuth\Actions\Concerns\CreatesOAuthUser;
 use Datalogix\GuardianOAuth\Actions\Concerns\ResolvesOAuthProvider;
 use Datalogix\GuardianOAuth\Enums\OAuthEmailCollisionPolicy;
 use Datalogix\GuardianOAuth\Exceptions\OAuthException;
@@ -17,25 +18,24 @@ use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthTokenPayload;
 use Datalogix\GuardianOAuth\Support\OAuth\PendingOAuthLink;
-use Datalogix\GuardianOAuth\Support\OAuth\ProviderName;
 use Datalogix\GuardianOAuth\Support\OAuth\SocialiteDriverResolver;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
 use Laravel\Socialite\Contracts\User as ProviderUser;
-use Throwable;
 
 class OAuthCallback
 {
-    use CreatesAuthenticatableUser;
-    use HasModelColumns;
+    use CallsOAuthProvider;
+    use CreatesOAuthUser;
     use ResolvesOAuthProvider;
 
     protected bool $linkedExistingUser = false;
 
+    /**
+     * @var (Model&Authenticatable)|null
+     */
     protected ?Authenticatable $createdUser = null;
 
     public function __construct(
@@ -46,7 +46,7 @@ class OAuthCallback
         protected PendingOAuthLink $pendingOAuthLink,
     ) {}
 
-    public function __invoke(string $provider, bool $remember = false): AuthenticationFlowResult
+    public function __invoke(string $provider, bool $remember = false): PostAuthenticationFlowResult
     {
         $provider = $this->resolveEnabledOAuthProvider($provider);
 
@@ -60,45 +60,34 @@ class OAuthCallback
             throw OAuthException::unableToAuthenticate();
         }
 
+        $this->ensureOAuthUserIsAllowed($provider, $oauthUser);
+
         $linkedId = $this->oauthIdentities->findAuthenticatableId(
             Guardian::getCurrentOrDefaultFortress(),
             $provider,
             $providerUserId,
-            Guardian::authModelClass(),
+            Guardian::getUserModelClass(),
         );
 
         $this->linkedExistingUser = false;
         $this->createdUser = null;
 
-        $user = Guardian::wrapInDatabaseTransaction(function () use ($provider, $oauthUser, $providerUserId, $linkedId) {
-            $user = $this->resolveUser($provider, $oauthUser, $providerUserId, $linkedId);
+        $user = $this->resolveUser($provider, $oauthUser, $providerUserId, $linkedId);
 
-            if (! $user) {
-                return null;
-            }
+        if ($user instanceof Model && Guardian::cannotAccess($user)) {
+            throw OAuthException::cannotAccess();
+        }
 
-            if ($user instanceof Model && Guardian::cannotAccess($user)) {
-                throw OAuthException::cannotAccess();
-            }
-
-            // Together: a user created here without its identity could never sign in with the provider.
-            if ($this->createdUser) {
-                $this->storeIdentity($provider, $providerUserId, $oauthUser, $user);
-            }
-
-            return $user;
-        });
-
-        if (! $user) {
+        if (! $user instanceof Authenticatable) {
             if (OAuthPlugin::get()->hasPendingOAuthRegistration()) {
-                return AuthenticationFlowResult::pending('oauth-registration');
+                return PostAuthenticationFlowResult::pending('oauth-registration');
             }
 
             throw OAuthException::noAccountFound();
         }
 
         // Once it is there to stay: listeners send the verification mail, or welcome the user.
-        if ($this->createdUser) {
+        if ($this->createdUser instanceof Authenticatable) {
             $this->fireUserRegistered($this->createdUser);
         }
 
@@ -107,21 +96,22 @@ class OAuthCallback
             ? $this->pendingOAuthLink->make(Guardian::getCurrentOrDefaultFortress(), $user, $provider, $providerUserId, $oauthUser, $this->linkedExistingUser)
             : null;
 
-        // Like completing the registration: one account made here signs up, with the provider.
+        // Like completing the registration: one account made here registers, with the provider.
         return $this->postAuthenticationFlow->handle(
-            $user,
-            $remember,
-            $this->createdUser ? 'oauth_sign_up' : 'oauth',
-            array_filter(['oauth_link' => $oauthLink]),
-            ['provider' => ProviderName::of($provider)],
+            new LoginAttempt($user, $remember, $this->createdUser instanceof Authenticatable ? 'oauth_register' : 'oauth', array_filter(['oauth_link' => $oauthLink]), ['provider' => OAuthPlugin::get()->getOAuthProviderLabel($provider)]),
         );
     }
 
+    /**
+     * Sets `$createdUser` when it creates one.
+     *
+     * @phpstan-impure
+     */
     protected function resolveUser(string $provider, ProviderUser $oauthUser, string $providerUserId, string|int|null $linkedId): ?Authenticatable
     {
         $user = $this->findLinkedUser($linkedId);
 
-        if ($user) {
+        if ($user instanceof Authenticatable) {
             return $user;
         }
 
@@ -130,7 +120,7 @@ class OAuthCallback
         if (filled($email)) {
             $existingUser = $this->findUserByEmail($email);
 
-            if ($existingUser) {
+            if ($existingUser instanceof Authenticatable) {
                 return $this->resolveEmailCollision($provider, $existingUser, $oauthUser);
             }
         }
@@ -144,11 +134,16 @@ class OAuthCallback
 
     protected function isOAuthEmailVerified(string $provider, ProviderUser $oauthUser): bool
     {
-        $raw = method_exists($oauthUser, 'getRaw') ? (array) $oauthUser->getRaw() : [];
+        $raw = $this->rawOf($oauthUser);
         $emailVerifiedUsing = OAuthPlugin::get()->getOAuthEmailVerifiedUsing();
 
         if ($emailVerifiedUsing instanceof Closure) {
-            return (bool) $emailVerifiedUsing($oauthUser, $raw, $provider);
+            $verified = $emailVerifiedUsing($oauthUser, $raw, $provider);
+
+            // Null leaves it to the claims, like for the other providers.
+            if ($verified !== null) {
+                return (bool) $verified;
+            }
         }
 
         // "verified" alone means a verified account for some providers, not the e-mail.
@@ -161,33 +156,20 @@ class OAuthCallback
         return false;
     }
 
-    protected function retrieveOAuthUser(string $provider): ProviderUser
-    {
-        try {
-            $callbackUrl = OAuthPlugin::get()->getOAuthFeature()->getCallbackUrl($provider);
-
-            return $this->driverResolver->resolve($provider, $callbackUrl)->user();
-        } catch (Throwable $exception) {
-            report($exception);
-
-            throw OAuthException::unableToAuthenticate();
-        }
-    }
-
     protected function findLinkedUser(string|int|null $linkedId): ?Authenticatable
     {
         if (blank($linkedId)) {
             return null;
         }
 
-        return Guardian::authProvider()->retrieveById($linkedId);
+        return Guardian::getUserProvider()->retrieveById($linkedId);
     }
 
     protected function findUserByEmail(string $email): ?Authenticatable
     {
-        $modelClass = Guardian::authModelClass();
+        $modelClass = Guardian::getUserModelClass();
 
-        return $modelClass::query()->where('email', IdentifierKey::Email->normalize($email))->first();
+        return $modelClass::query()->where('email', Identifier::Email->normalize($email))->first();
     }
 
     protected function createUserFromOAuth(
@@ -208,66 +190,53 @@ class OAuthCallback
             throw OAuthException::emailNotVerified();
         }
 
-        $modelClass = Guardian::authModelClass();
-        $name = $oauthUser->getName() ?: $oauthUser->getNickname() ?: ProviderName::of($provider).' User';
+        $name = $oauthUser->getName() ?: $oauthUser->getNickname() ?: OAuthPlugin::get()->getOAuthProviderLabel($provider).' User';
+        $identifier = $this->generateIdentifier($provider, $providerUserId, $oauthUser->getNickname(), $oauthUser->getName(), $email);
+        $attributes = $this->userAttributesFrom($provider, $oauthUser);
 
-        $attributes = [
-            'name' => $name,
-            'email' => IdentifierKey::Email->normalize($email),
-            UserAttributes::passwordColumn($modelClass) => Hash::make(Str::random(64)),
-        ];
-
-        $identifierKey = Guardian::getIdentifierKey();
-
-        // What can't be made up, like a document number, is asked for.
-        if ($identifierKey !== IdentifierKey::Email && ! $identifierKey->canBeGenerated()) {
-            $accessToken = null;
-            $refreshToken = null;
-            $tokenExpiresAt = null;
-
-            if (OAuthPlugin::get()->shouldStoreOAuthTokens()) {
-                $tokenPayload = $this->oauthTokenPayload->fromProviderUser($oauthUser);
-                $accessToken = $tokenPayload['access_token'];
-                $refreshToken = $tokenPayload['refresh_token'];
-                $tokenExpiresAt = $tokenPayload['token_expires_at'];
-            }
+        // What can't be made up, like a document number, is asked for, and so are the fields of the registration,
+        // like accepting the terms.
+        if ($this->asksIdentifier($identifier) || Guardian::getRegistrationFields() !== []) {
+            $tokens = $this->oauthTokenPayload->toStore(Guardian::getCurrentOrDefaultFortress(), $oauthUser);
 
             OAuthPlugin::get()->startPendingOAuthRegistration(
                 provider: $provider,
                 providerUserId: $providerUserId,
-                email: IdentifierKey::Email->normalize($email),
+                email: Identifier::Email->normalize($email),
                 name: $name,
                 avatar: $oauthUser->getAvatar(),
-                accessToken: $accessToken,
-                refreshToken: $refreshToken,
-                tokenExpiresAt: $tokenExpiresAt,
+                accessToken: $tokens['access_token'],
+                refreshToken: $tokens['refresh_token'],
+                tokenExpiresAt: $tokens['token_expires_at'],
+                nickname: $oauthUser->getNickname(),
+                asksIdentifier: $this->asksIdentifier($identifier),
+                attributes: $attributes,
             );
 
             return null;
         }
 
-        if ($identifierKey !== IdentifierKey::Email) {
-            $attributes[$identifierKey->value] = $this->generateUsername(
-                $oauthUser,
-                $provider,
-                $providerUserId,
-                $modelClass,
-                $identifierKey->value,
-            );
-        }
-
-        $guardianAttributes = $this->hasEmailVerifiedColumn($modelClass) ? ['email_verified_at' => now()] : [];
-
-        $user = $this->createAuthenticatableUser(
-            $modelClass,
+        return $this->createdUser = $this->createOAuthUser(
+            $provider,
+            $name,
+            $email,
+            $identifier,
+            [],
+            fn (Model&Authenticatable $user) => $this->storeIdentity($provider, $providerUserId, $oauthUser, $user),
             $attributes,
-            OAuthException::cannotAccess(...),
-            fn () => $this->findUserByEmail($email) ? OAuthException::emailAlreadyExists() : OAuthException::unableToAuthenticate(),
-            OAuthException::unableToAuthenticate(...),
-            guardianAttributes: $guardianAttributes,
         );
+    }
 
-        return $this->createdUser = $user;
+    /**
+     * Kept with the pending registration too: the page completing it has no provider user.
+     *
+     * @return array<array-key, mixed>
+     */
+    protected function userAttributesFrom(string $provider, ProviderUser $oauthUser): array
+    {
+        $userAttributesUsing = OAuthPlugin::get()->getOAuthUserAttributesUsing();
+
+        return $userAttributesUsing instanceof Closure ? (array) $userAttributesUsing($oauthUser, $this->rawOf($oauthUser), $provider) : [];
     }
 
     protected function storeIdentity(string $provider, string $providerUserId, ProviderUser $oauthUser, Authenticatable $user): void
@@ -276,16 +245,7 @@ class OAuthCallback
             return;
         }
 
-        $accessToken = null;
-        $refreshToken = null;
-        $tokenExpiresAt = null;
-
-        if (OAuthPlugin::get()->shouldStoreOAuthTokens()) {
-            $tokenPayload = $this->oauthTokenPayload->fromProviderUser($oauthUser);
-            $accessToken = $tokenPayload['access_token'];
-            $refreshToken = $tokenPayload['refresh_token'];
-            $tokenExpiresAt = $tokenPayload['token_expires_at'];
-        }
+        $tokens = $this->oauthTokenPayload->toStore(Guardian::getCurrentOrDefaultFortress(), $oauthUser);
 
         try {
             $this->oauthIdentities->link(
@@ -296,46 +256,15 @@ class OAuthCallback
                 $oauthUser->getEmail(),
                 $oauthUser->getName(),
                 $oauthUser->getAvatar(),
-                $accessToken,
-                $refreshToken,
-                $tokenExpiresAt,
+                $tokens['access_token'],
+                $tokens['refresh_token'],
+                $tokens['token_expires_at'],
             );
         } catch (QueryException $exception) {
             report($exception);
 
             throw OAuthException::identityAlreadyLinked();
         }
-    }
-
-    protected function generateUsername(ProviderUser $oauthUser, string $provider, string $providerUserId, string $modelClass, string $column = 'username'): string
-    {
-        $base = Str::lower((string) ($oauthUser->getNickname() ?: $oauthUser->getName() ?: Str::before((string) $oauthUser->getEmail(), '@')));
-        // ASCII letters and numbers only: IdentifierKey::Username's `alpha_num` accepts them on signing in.
-        $base = preg_replace('/[^a-z0-9]/', '', $base ?? '') ?: preg_replace('/[^a-z0-9]/', '', Str::lower($provider));
-        $base = Str::limit($base, 16, '');
-
-        $username = $this->finalizeUsernameCandidate($base.Str::lower(substr(sha1($providerUserId), 0, 6)), $modelClass, $column);
-
-        if ($username !== null) {
-            return $username;
-        }
-
-        for ($attempt = 0; $attempt < 5; $attempt++) {
-            $username = $this->finalizeUsernameCandidate($base.Str::lower(Str::random(6)), $modelClass, $column);
-
-            if ($username !== null) {
-                return $username;
-            }
-        }
-
-        return Str::limit('user'.Str::lower(Str::random(16)), 20, '');
-    }
-
-    protected function finalizeUsernameCandidate(string $candidate, string $modelClass, string $column): ?string
-    {
-        $candidate = Str::limit($candidate, 20, '');
-
-        return $modelClass::query()->where($column, $candidate)->exists() ? null : $candidate;
     }
 
     protected function resolveEmailCollision(string $provider, Authenticatable $user, ProviderUser $oauthUser): ?Authenticatable
@@ -355,7 +284,7 @@ class OAuthCallback
             throw OAuthException::emailAlreadyExists();
         }
 
-        // Anyone could have signed up with this e-mail and a password of their own, and would keep it after the link.
+        // Anyone could have registered with this e-mail and a password of their own, and would keep it after the link.
         if (! $this->localEmailIsVerified($user)) {
             throw OAuthException::manualLinkRequired();
         }
@@ -381,16 +310,16 @@ class OAuthCallback
 
     protected function warnAboutIgnoredVerifiedClaim(string $provider, ProviderUser $oauthUser): void
     {
-        $raw = method_exists($oauthUser, 'getRaw') ? (array) $oauthUser->getRaw() : [];
+        $raw = $this->rawOf($oauthUser);
 
-        if (OAuthPlugin::get()->getOAuthEmailVerifiedUsing() !== null || ! array_key_exists('verified', $raw)) {
+        if (OAuthPlugin::get()->getOAuthEmailVerifiedUsing() instanceof Closure || ! array_key_exists('verified', $raw)) {
             return;
         }
 
         logger()->warning(
             "Guardian did not link or create a user for the [{$provider}] account, because its e-mail is not verified. ".
             'The provider sent a [verified] claim, which Guardian does not trust on its own: if it means the e-mail is verified, '.
-            'say so with the emailVerifiedUsing option of oauth().'
+            'say so with the emailVerifiedUsing option of OAuthPlugin::make().'
         );
     }
 }

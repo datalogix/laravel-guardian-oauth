@@ -3,169 +3,137 @@
 namespace Datalogix\GuardianOAuth\Tests\Feature\OAuth;
 
 use Datalogix\Guardian\Guardian;
+use Datalogix\Guardian\Testing\Fixtures\SoftDeletingUser;
 use Datalogix\GuardianOAuth\Exceptions\OAuthException;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
-use Datalogix\GuardianOAuth\Tests\TestCase;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\SoftDeletingUser;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
-class OAuthIdentitiesTest extends TestCase
-{
-    protected OAuthIdentities $identities;
+beforeEach(function () {
+    $this->identities = app(OAuthIdentities::class);
+    $this->fortress = Guardian::getCurrentOrDefaultFortress();
+});
 
-    protected function setUp(): void
-    {
-        parent::setUp();
+it('is available when the table exists', function () {
+    expect($this->identities->isAvailable())->toBeTrue();
+});
 
-        $this->identities = new OAuthIdentities;
+it('links and finds the authenticatable id', function () {
+    $user = $this->createUser();
+
+    $this->identities->link($this->fortress, $user, 'github', 'gh-1', 'user@example.com', 'Name', null, 'access-token', 'refresh-token');
+
+    $id = $this->identities->findAuthenticatableId($this->fortress, 'github', 'gh-1', $user::class);
+
+    expect((string) $id)->toBe((string) $user->id);
+});
+
+it('finds null when not linked', function () {
+    expect($this->identities->findAuthenticatableId($this->fortress, 'github', 'unknown', 'App\\Models\\User'))->toBeNull();
+});
+
+it('encrypts the tokens on link and decrypts them on find', function () {
+    $user = $this->createUser();
+
+    $this->identities->link($this->fortress, $user, 'github', 'gh-2', null, null, null, 'secret-access', 'secret-refresh');
+
+    $stored = DB::table('guardian_oauth_identities')->where('provider_user_id', 'gh-2')->first();
+    expect($stored->access_token)->not->toContain('secret-access');
+
+    $identity = $this->identities->find($this->fortress, $user, 'github');
+    expect($identity['access_token'])->toBe('secret-access')
+        ->and($identity['refresh_token'])->toBe('secret-refresh');
+});
+
+it('updates an existing identity for the same provider on link', function () {
+    $user = $this->createUser();
+
+    $this->identities->link($this->fortress, $user, 'github', 'gh-3');
+    $this->identities->link($this->fortress, $user, 'github', 'gh-3', 'updated@example.com');
+
+    expect($this->identities->find($this->fortress, $user, 'github')['email'])->toBe('updated@example.com');
+    $this->assertDatabaseCount('guardian_oauth_identities', 1);
+});
+
+it('throws on link when the provider user id changes for the same user', function () {
+    $user = $this->createUser();
+
+    $this->identities->link($this->fortress, $user, 'github', 'gh-4');
+
+    expect(fn () => $this->identities->link($this->fortress, $user, 'github', 'a-different-id'))
+        ->toThrow(OAuthException::class, OAuthException::identityAlreadyLinked()->getMessage());
+});
+
+it('throws on link when the provider identity belongs to another existing user', function () {
+    $first = $this->createUser();
+    $second = $this->createUser();
+
+    $this->identities->link($this->fortress, $first, 'github', 'gh-5');
+
+    expect(fn () => $this->identities->link($this->fortress, $second, 'github', 'gh-5'))
+        ->toThrow(OAuthException::class, OAuthException::identityAlreadyLinked()->getMessage());
+});
+
+it('releases on link a stale identity owned by a deleted user', function () {
+    $ghost = $this->createUser();
+    $this->identities->link($this->fortress, $ghost, 'github', 'gh-6');
+    $ghost->delete();
+
+    $newOwner = $this->createUser();
+
+    $this->identities->link($this->fortress, $newOwner, 'github', 'gh-6');
+
+    expect((string) $this->identities->findAuthenticatableId($this->fortress, 'github', 'gh-6', $newOwner::class))
+        ->toBe((string) $newOwner->id);
+});
+
+it('keeps on link the identity of a soft deleted user who can be restored', function () {
+    Schema::table('users', fn (Blueprint $table) => $table->softDeletes());
+    $deleted = SoftDeletingUser::query()->findOrFail($this->createUser()->getKey());
+    $this->identities->link($this->fortress, $deleted, 'github', 'gh-7');
+    $deleted->delete();
+
+    try {
+        $this->identities->link($this->fortress, $this->createUser(), 'github', 'gh-7');
+        $this->fail('The identity of a soft deleted user was taken.');
+    } catch (OAuthException $exception) {
+        expect($exception->getMessage())->toBe(OAuthException::identityAlreadyLinked()->getMessage());
     }
 
-    protected function fortress()
-    {
-        return Guardian::getCurrentOrDefaultFortress();
-    }
+    expect((string) $this->identities->findAuthenticatableId($this->fortress, 'github', 'gh-7', SoftDeletingUser::class))
+        ->toBe((string) $deleted->getKey());
+});
 
-    public function test_is_available_when_the_table_exists(): void
-    {
-        $this->assertTrue($this->identities->isAvailable());
-    }
+it('releases on link a stale identity whose class no longer exists', function () {
+    DB::table('guardian_oauth_identities')->insert([
+        'fortress_id' => $this->fortress->getId(),
+        'auth_guard' => $this->fortress->getGuard(),
+        'authenticatable_type' => 'App\\Models\\NoLongerExists',
+        'authenticatable_id' => '999',
+        'provider' => 'github',
+        'provider_user_id' => 'gh-9',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
 
-    public function test_link_and_find_authenticatable_id(): void
-    {
-        $user = $this->createUser();
+    $newOwner = $this->createUser();
 
-        $this->identities->link($this->fortress(), $user, 'github', 'gh-1', 'user@example.com', 'Name', null, 'access-token', 'refresh-token');
+    $this->identities->link($this->fortress, $newOwner, 'github', 'gh-9');
 
-        $id = $this->identities->findAuthenticatableId($this->fortress(), 'github', 'gh-1', $user::class);
+    expect((string) $this->identities->findAuthenticatableId($this->fortress, 'github', 'gh-9', $newOwner::class))
+        ->toBe((string) $newOwner->id);
+});
 
-        $this->assertSame((string) $user->id, (string) $id);
-    }
+it('finds null tokens when they cannot be decrypted', function () {
+    $user = $this->createUser();
+    $this->identities->link($this->fortress, $user, 'github', 'gh-10', accessToken: 'a-token');
 
-    public function test_find_returns_null_when_not_linked(): void
-    {
-        $this->assertNull($this->identities->findAuthenticatableId($this->fortress(), 'github', 'unknown', 'App\\Models\\User'));
-    }
+    DB::table('guardian_oauth_identities')
+        ->where('provider_user_id', 'gh-10')
+        ->update(['access_token' => 'not-encrypted-data']);
 
-    public function test_link_encrypts_tokens_and_find_decrypts_them(): void
-    {
-        $user = $this->createUser();
+    $identity = $this->identities->find($this->fortress, $user, 'github');
 
-        $this->identities->link($this->fortress(), $user, 'github', 'gh-2', null, null, null, 'secret-access', 'secret-refresh');
-
-        $stored = DB::table('oauth_identities')->where('provider_user_id', 'gh-2')->first();
-        $this->assertStringNotContainsString('secret-access', $stored->access_token);
-
-        $identity = $this->identities->find($this->fortress(), $user, 'github');
-        $this->assertSame('secret-access', $identity['access_token']);
-        $this->assertSame('secret-refresh', $identity['refresh_token']);
-    }
-
-    public function test_link_updates_an_existing_identity_for_the_same_provider(): void
-    {
-        $user = $this->createUser();
-
-        $this->identities->link($this->fortress(), $user, 'github', 'gh-3');
-        $this->identities->link($this->fortress(), $user, 'github', 'gh-3', 'updated@example.com');
-
-        $this->assertSame('updated@example.com', $this->identities->find($this->fortress(), $user, 'github')['email']);
-        $this->assertDatabaseCount('oauth_identities', 1);
-    }
-
-    public function test_link_throws_when_the_provider_user_id_changes_for_the_same_user(): void
-    {
-        $user = $this->createUser();
-
-        $this->identities->link($this->fortress(), $user, 'github', 'gh-4');
-
-        $this->expectException(OAuthException::class);
-        $this->expectExceptionMessage(OAuthException::identityAlreadyLinked()->getMessage());
-
-        $this->identities->link($this->fortress(), $user, 'github', 'a-different-id');
-    }
-
-    public function test_link_throws_when_the_provider_identity_belongs_to_another_existing_user(): void
-    {
-        $first = $this->createUser();
-        $second = $this->createUser();
-
-        $this->identities->link($this->fortress(), $first, 'github', 'gh-5');
-
-        $this->expectException(OAuthException::class);
-        $this->expectExceptionMessage(OAuthException::identityAlreadyLinked()->getMessage());
-
-        $this->identities->link($this->fortress(), $second, 'github', 'gh-5');
-    }
-
-    public function test_link_releases_a_stale_identity_owned_by_a_deleted_user(): void
-    {
-        $ghost = $this->createUser();
-        $this->identities->link($this->fortress(), $ghost, 'github', 'gh-6');
-        $ghostId = $ghost->id;
-        $ghost->delete();
-
-        $newOwner = $this->createUser();
-
-        $this->identities->link($this->fortress(), $newOwner, 'github', 'gh-6');
-
-        $this->assertSame(
-            (string) $newOwner->id,
-            (string) $this->identities->findAuthenticatableId($this->fortress(), 'github', 'gh-6', $newOwner::class)
-        );
-    }
-
-    public function test_link_keeps_the_identity_of_a_soft_deleted_user_who_can_be_restored(): void
-    {
-        Schema::table('users', fn (Blueprint $table) => $table->softDeletes());
-        $deleted = SoftDeletingUser::query()->findOrFail($this->createUser()->getKey());
-        $this->identities->link($this->fortress(), $deleted, 'github', 'gh-7');
-        $deleted->delete();
-
-        try {
-            $this->identities->link($this->fortress(), $this->createUser(), 'github', 'gh-7');
-            $this->fail('The identity of a soft deleted user was taken.');
-        } catch (OAuthException $exception) {
-            $this->assertSame(OAuthException::identityAlreadyLinked()->getMessage(), $exception->getMessage());
-        }
-
-        $this->assertSame((string) $deleted->getKey(), (string) $this->identities->findAuthenticatableId($this->fortress(), 'github', 'gh-7', SoftDeletingUser::class));
-    }
-
-    public function test_link_releases_a_stale_identity_whose_class_no_longer_exists(): void
-    {
-        DB::table('oauth_identities')->insert([
-            'fortress_id' => $this->fortress()->getId(),
-            'auth_guard' => $this->fortress()->getGuard(),
-            'authenticatable_type' => 'App\\Models\\NoLongerExists',
-            'authenticatable_id' => '999',
-            'provider' => 'github',
-            'provider_user_id' => 'gh-9',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $newOwner = $this->createUser();
-
-        $this->identities->link($this->fortress(), $newOwner, 'github', 'gh-9');
-
-        $this->assertSame(
-            (string) $newOwner->id,
-            (string) $this->identities->findAuthenticatableId($this->fortress(), 'github', 'gh-9', $newOwner::class)
-        );
-    }
-
-    public function test_find_returns_null_tokens_when_they_cannot_be_decrypted(): void
-    {
-        $user = $this->createUser();
-        $this->identities->link($this->fortress(), $user, 'github', 'gh-10', accessToken: 'a-token');
-
-        DB::table('oauth_identities')
-            ->where('provider_user_id', 'gh-10')
-            ->update(['access_token' => 'not-encrypted-data']);
-
-        $identity = $this->identities->find($this->fortress(), $user, 'github');
-
-        $this->assertNull($identity['access_token']);
-    }
-}
+    expect($identity['access_token'])->toBeNull();
+});

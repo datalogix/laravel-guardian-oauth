@@ -7,13 +7,13 @@ use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Users named "Needs Terms" accept the terms before reaching any signed-in page.
+ * Users named "Needs Terms" accept the terms before reaching any logged-in page.
  */
 class RedirectIfTermsNotAccepted
 {
     public function handle(Request $request, Closure $next): Response
     {
-        if ($request->user()?->name === 'Needs Terms') {
+        if ($request->user()?->getAttribute('name') === 'Needs Terms') {
             return redirect('/terms');
         }
 

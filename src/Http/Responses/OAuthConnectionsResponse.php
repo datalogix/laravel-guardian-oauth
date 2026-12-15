@@ -2,10 +2,9 @@
 
 namespace Datalogix\GuardianOAuth\Http\Responses;
 
-use Datalogix\Guardian\Response\Notifier;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Routing\Redirector;
+use Datalogix\Guardian\Support\Status;
 use Datalogix\GuardianOAuth\OAuthPlugin;
-use Datalogix\GuardianOAuth\Support\OAuth\ProviderName;
 use Illuminate\Contracts\Support\Responsable;
 
 class OAuthConnectionsResponse implements Responsable
@@ -17,12 +16,12 @@ class OAuthConnectionsResponse implements Responsable
 
     public function toResponse($request)
     {
-        Notifier::notify(
+        Status::flash(
             $this->linked ? 'Your :provider account was linked.' : 'Your :provider account was unlinked.',
             'success',
-            ['provider' => ProviderName::of($this->provider)],
+            ['provider' => OAuthPlugin::get()->getOAuthProviderLabel($this->provider)],
         );
 
-        return Redirector::redirect(OAuthPlugin::get()->oauthConnectionsUrl());
+        return Redirector::redirect(OAuthPlugin::get()->getOAuthConnectionsUrl());
     }
 }

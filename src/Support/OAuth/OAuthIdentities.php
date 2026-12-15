@@ -3,44 +3,27 @@
 namespace Datalogix\GuardianOAuth\Support\OAuth;
 
 use Datalogix\Guardian\Fortress;
+use Datalogix\Guardian\Support\Database\AuthenticatableType;
+use Datalogix\Guardian\Support\Database\ForgetsUsers;
+use Datalogix\Guardian\Support\Database\HasTable;
+use Datalogix\Guardian\Support\Database\UserAttributes;
 use Datalogix\GuardianOAuth\Exceptions\OAuthException;
-use Datalogix\GuardianPluginKit\Support\AuthenticatableType;
-use Datalogix\GuardianPluginKit\Support\Concerns\ForgetsUsers;
-use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\Query\Builder;
-use Illuminate\Support\Facades\Crypt;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 class OAuthIdentities
 {
-    use ForgetsUsers;
+    use ForgetsUsers, HasTable;
 
-    protected bool $available = false;
+    public function __construct(
+        protected OAuthTokenPayload $oauthTokenPayload,
+    ) {}
 
     public function table(): string
     {
-        return config('guardian-oauth.table') ?? 'oauth_identities';
-    }
-
-    public function connectionName(): ?string
-    {
-        return config('guardian.database_connection');
-    }
-
-    protected function query(): Builder
-    {
-        return DB::connection($this->connectionName())->table($this->table());
-    }
-
-    /**
-     * Remembered once found, for the request: a missing table is looked for again, as a migration may create it.
-     */
-    public function isAvailable(): bool
-    {
-        return $this->available = $this->available || Schema::connection($this->connectionName())->hasTable($this->table());
+        return config('guardian-oauth.tables.identities') ?? 'guardian_oauth_identities';
     }
 
     public function findAuthenticatableId(Fortress $fortress, string $provider, string $providerUserId, string $authenticatableType): string|int|null
@@ -91,14 +74,19 @@ class OAuthIdentities
             'email' => $email,
             'name' => $name,
             'avatar' => $avatar,
-            'access_token' => $accessToken !== null ? Crypt::encryptString($accessToken) : null,
-            'refresh_token' => $refreshToken !== null ? Crypt::encryptString($refreshToken) : null,
+            'access_token' => $this->oauthTokenPayload->encrypt($accessToken),
+            'refresh_token' => $this->oauthTokenPayload->encrypt($refreshToken),
             'token_expires_at' => $tokenExpiresAt,
             'last_used_at' => $now,
             'updated_at' => $now,
         ];
 
         if ($existing !== null) {
+            // Providers like Google send the refresh token on the first consent only: the one kept still renews the new access token.
+            if ($accessToken !== null && $refreshToken === null) {
+                unset($values['refresh_token']);
+            }
+
             $this->query()->where('id', $existing->id)->update($values);
 
             return;
@@ -108,7 +96,7 @@ class OAuthIdentities
             ...$values,
             'fortress_id' => $fortress->getId(),
             'auth_guard' => $fortress->getGuard(),
-            'authenticatable_id' => (string) $user->getAuthIdentifier(),
+            'authenticatable_id' => UserAttributes::keyOf($user),
             'provider' => $provider,
             'created_at' => $now,
         ]);
@@ -121,9 +109,9 @@ class OAuthIdentities
             ->where('auth_guard', $fortress->getGuard())
             ->where('provider', $provider)
             ->where('provider_user_id', $providerUserId)
-            ->where(function ($query) use ($user) {
+            ->where(function ($query) use ($user): void {
                 $query->whereNotIn('authenticatable_type', AuthenticatableType::candidates($user))
-                    ->orWhere('authenticatable_id', '!=', (string) $user->getAuthIdentifier());
+                    ->orWhere('authenticatable_id', '!=', UserAttributes::keyOf($user));
             })
             ->first();
 
@@ -150,12 +138,15 @@ class OAuthIdentities
 
         // A soft deleted user can be restored, with the providers it had.
         if (in_array(SoftDeletes::class, class_uses_recursive($class), true)) {
-            $query->withTrashed();
+            $query->withoutGlobalScope(SoftDeletingScope::class);
         }
 
         return $query->exists();
     }
 
+    /**
+     * @return array{provider: string, provider_user_id: string, email: ?string, name: ?string, avatar: ?string, access_token: ?string, refresh_token: ?string, token_expires_at: ?string, last_used_at: ?string}|null
+     */
     public function find(Fortress $fortress, Model $user, string $provider): ?array
     {
         if (! $this->isAvailable()) {
@@ -179,7 +170,7 @@ class OAuthIdentities
         return $this->scopeForUser($fortress, $user)
             ->orderBy('provider')
             ->get(['provider', 'email', 'name', 'avatar', 'created_at', 'last_used_at'])
-            ->mapWithKeys(fn (object $row) => [$row->provider => [
+            ->mapWithKeys(fn (object $row): array => [$row->provider => [
                 'email' => $row->email,
                 'name' => $row->name,
                 'avatar' => $row->avatar,
@@ -187,6 +178,23 @@ class OAuthIdentities
                 'last_used_at' => $row->last_used_at,
             ]])
             ->all();
+    }
+
+    /**
+     * Encrypted, like those of `link()`.
+     */
+    public function updateTokens(Fortress $fortress, Model $user, string $provider, string $accessToken, ?string $refreshToken, ?\DateTimeInterface $tokenExpiresAt): void
+    {
+        if (! $this->isAvailable()) {
+            return;
+        }
+
+        $this->scopeForUser($fortress, $user)->where('provider', $provider)->update([
+            'access_token' => $this->oauthTokenPayload->encrypt($accessToken),
+            'refresh_token' => $this->oauthTokenPayload->encrypt($refreshToken),
+            'token_expires_at' => $tokenExpiresAt,
+            'updated_at' => now(),
+        ]);
     }
 
     public function unlink(Fortress $fortress, Model $user, string $provider): bool
@@ -199,7 +207,7 @@ class OAuthIdentities
     }
 
     /**
-     * Keeps the links, so a restored account still signs in with them, but not what acts on the provider.
+     * Keeps the links, so a restored account still logs in with them, but not what acts on the provider.
      */
     public function forgetTokens(Model $user): int
     {
@@ -209,7 +217,7 @@ class OAuthIdentities
 
         return $this->query()
             ->whereIn('authenticatable_type', AuthenticatableType::candidates($user))
-            ->whereIn('authenticatable_id', array_unique([(string) $user->getKey(), (string) $user->getAuthIdentifier()]))
+            ->whereIn('authenticatable_id', array_unique([(string) $user->getKey(), UserAttributes::keyOf($user)]))
             ->update(['access_token' => null, 'refresh_token' => null, 'token_expires_at' => null, 'updated_at' => now()]);
     }
 
@@ -219,9 +227,12 @@ class OAuthIdentities
             ->where('fortress_id', $fortress->getId())
             ->where('auth_guard', $fortress->getGuard())
             ->whereIn('authenticatable_type', AuthenticatableType::candidates($user))
-            ->where('authenticatable_id', (string) $user->getAuthIdentifier());
+            ->where('authenticatable_id', UserAttributes::keyOf($user));
     }
 
+    /**
+     * @return array{provider: string, provider_user_id: string, email: ?string, name: ?string, avatar: ?string, access_token: ?string, refresh_token: ?string, token_expires_at: ?string, last_used_at: ?string}
+     */
     protected function hydrate(object $row): array
     {
         return [
@@ -230,25 +241,10 @@ class OAuthIdentities
             'email' => $row->email,
             'name' => $row->name,
             'avatar' => $row->avatar,
-            'access_token' => $this->decrypt($row->access_token),
-            'refresh_token' => $this->decrypt($row->refresh_token),
+            'access_token' => $this->oauthTokenPayload->decrypt($row->access_token, report: true),
+            'refresh_token' => $this->oauthTokenPayload->decrypt($row->refresh_token, report: true),
             'token_expires_at' => $row->token_expires_at,
             'last_used_at' => $row->last_used_at,
         ];
-    }
-
-    protected function decrypt(?string $value): ?string
-    {
-        if ($value === null) {
-            return null;
-        }
-
-        try {
-            return Crypt::decryptString($value);
-        } catch (DecryptException $exception) {
-            report($exception);
-
-            return null;
-        }
     }
 }

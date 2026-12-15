@@ -4,25 +4,24 @@ namespace Datalogix\GuardianOAuth\Tests\Unit\Exceptions;
 
 use Datalogix\Guardian\Exceptions\GuardianException;
 use Datalogix\GuardianOAuth\Exceptions\OAuthConfigurationException;
-use Datalogix\GuardianOAuth\Exceptions\OAuthProviderNotConfiguredException;
-use PHPUnit\Framework\TestCase;
 
-class ConfigurationExceptionsTest extends TestCase
-{
-    public function test_oauth_configuration_exception_socialite_not_installed(): void
-    {
-        $exception = OAuthConfigurationException::socialiteNotInstalled('default');
+test('the oauth exception of a provider not configured names every credential its config can have', function () {
+    $exception = OAuthConfigurationException::providerNotConfigured('default', 'github', 'services.github');
 
-        $this->assertInstanceOf(GuardianException::class, $exception);
-        $this->assertStringContainsString('[default]', $exception->getMessage());
-        $this->assertStringContainsString('composer require laravel/socialite', $exception->getMessage());
-    }
+    expect($exception)->toBeInstanceOf(GuardianException::class)
+        ->and($exception->getMessage())->toContain('[default]', '[github]', "config('services.github')", 'client_id', 'key', 'client_secret', 'secret', 'private_key');
+});
 
-    public function test_oauth_provider_not_configured_exception(): void
-    {
-        $exception = OAuthProviderNotConfiguredException::make('default', 'github');
+test('the oauth exception of a provider not configured by an array given with it', function () {
+    $exception = OAuthConfigurationException::providerNotConfigured('default', 'github');
 
-        $this->assertStringContainsString('[default]', $exception->getMessage());
-        $this->assertStringContainsString('[github]', $exception->getMessage());
-    }
-}
+    expect($exception->getMessage())->toContain('the config array given with it')
+        ->not->toContain('config(');
+});
+
+test('the oauth exception of connections with a controller of its own names the connections option', function () {
+    $exception = OAuthConfigurationException::connectionsNeedGuardianController('default', 'App\\OAuthController');
+
+    expect($exception->getMessage())->toContain('[default]', '[App\\OAuthController]', 'oauthConnections: true', 'oauthConnections: false')
+        ->not->toContain('oauthConnections()');
+});

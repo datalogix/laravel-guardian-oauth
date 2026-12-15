@@ -2,28 +2,23 @@
 
 namespace Datalogix\GuardianOAuth\Actions;
 
-use Datalogix\Guardian\Actions\Concerns\CreatesAuthenticatableUser;
-use Datalogix\Guardian\Actions\Concerns\HasModelColumns;
 use Datalogix\Guardian\Actions\Concerns\HasRateLimiter;
-use Datalogix\Guardian\Actions\Contracts\HasValidationRules;
-use Datalogix\Guardian\Enums\IdentifierKey;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Support\AuthenticationFlowResult;
-use Datalogix\Guardian\Support\PostAuthenticationFlow;
-use Datalogix\Guardian\Support\UserAttributes;
+use Datalogix\Guardian\Support\Flow\LoginAttempt;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlow;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlowResult;
+use Datalogix\GuardianOAuth\Actions\Concerns\CreatesOAuthUser;
 use Datalogix\GuardianOAuth\Exceptions\OAuthException;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
-use Datalogix\GuardianOAuth\Support\OAuth\ProviderName;
+use Datalogix\GuardianOAuth\Support\OAuth\UniqueIdentifier;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Date;
 
-class CompleteOAuthRegistration implements HasValidationRules
+class CompleteOAuthRegistration
 {
-    use CreatesAuthenticatableUser;
-    use HasModelColumns;
+    use CreatesOAuthUser;
     use HasRateLimiter;
 
     public function __construct(
@@ -31,7 +26,10 @@ class CompleteOAuthRegistration implements HasValidationRules
         protected OAuthIdentities $oauthIdentities,
     ) {}
 
-    public function __invoke(array $data = [], bool $remember = false): AuthenticationFlowResult
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    public function __invoke(array $data = [], bool $remember = false): PostAuthenticationFlowResult
     {
         $session = OAuthPlugin::get()->getPendingOAuthRegistrationSession();
 
@@ -40,72 +38,98 @@ class CompleteOAuthRegistration implements HasValidationRules
         }
 
         return $this->throttleAction(
-            function () use ($session, $data, $remember) {
-                $modelClass = Guardian::authModelClass();
-                $identifierKey = Guardian::getIdentifierKey();
+            function () use ($session, $data, $remember): PostAuthenticationFlowResult {
+                $typed = static::asksIdentifierFor($session);
+                // Made up again when not typed: one made up on the callback may have been taken since.
+                $identifier = $typed
+                    ? ($data['identifier'] ?? null)
+                    : $this->generateIdentifier($session['provider'], $session['provider_user_id'], $session['nickname'] ?? null, $session['name'], $session['email']);
 
-                $attributes = [
-                    'name' => $session['name'] ?: ProviderName::of($session['provider']).' User',
-                    'email' => IdentifierKey::Email->normalize($session['email']),
-                    UserAttributes::passwordColumn($modelClass) => Hash::make(Str::random(64)),
-                    $identifierKey->value => $identifierKey->normalize($data['login'] ?? null),
-                ];
+                if (! $typed && $this->asksIdentifier($identifier)) {
+                    throw OAuthException::unableToAuthenticate();
+                }
 
-                $guardianAttributes = $this->hasEmailVerifiedColumn($modelClass) ? ['email_verified_at' => now()] : [];
-
-                $user = Guardian::wrapInDatabaseTransaction(function () use ($modelClass, $attributes, $guardianAttributes, $session) {
-                    $user = $this->createAuthenticatableUser(
-                        $modelClass,
-                        $attributes,
-                        OAuthException::cannotAccess(...),
-                        // Signed up meanwhile with the e-mail of the provider: like OAuthCallback, said as such.
-                        fn () => $modelClass::query()->where('email', $attributes['email'])->exists()
-                            ? OAuthException::emailAlreadyExists()
-                            : OAuthException::unableToAuthenticate(),
-                        OAuthException::unableToAuthenticate(...),
-                        guardianAttributes: $guardianAttributes,
-                    );
-
-                    try {
-                        $this->oauthIdentities->link(
-                            Guardian::getCurrentOrDefaultFortress(),
-                            $user,
-                            $session['provider'],
-                            $session['provider_user_id'],
-                            $session['email'],
-                            $session['name'],
-                            $session['avatar'],
-                            $session['access_token'] ?? null,
-                            $session['refresh_token'] ?? null,
-                            isset($session['token_expires_at']) ? Carbon::parse($session['token_expires_at']) : null,
-                        );
-                    } catch (QueryException $exception) {
-                        report($exception);
-
-                        throw OAuthException::identityAlreadyLinked();
-                    }
-
-                    return $user;
-                });
+                $user = $this->createOAuthUser(
+                    $session['provider'],
+                    $session['name'],
+                    $session['email'],
+                    $identifier,
+                    (array) ($data['fields'] ?? []),
+                    fn (Model $user) => $this->linkIdentity($user, $session),
+                    (array) ($session['attributes'] ?? []),
+                );
 
                 $this->fireUserRegistered($user);
 
                 OAuthPlugin::get()->clearPendingOAuthRegistration();
 
-                return $this->postAuthenticationFlow->handle($user, $remember, 'oauth_sign_up', details: ['provider' => ProviderName::of($session['provider'])]);
+                return $this->postAuthenticationFlow->handle(new LoginAttempt($user, $remember, 'oauth_register', details: ['provider' => OAuthPlugin::get()->getOAuthProviderLabel($session['provider'])]));
             },
-            fn (int $seconds) => throw OAuthException::rateLimited($seconds),
+            fn (int $seconds): never => throw OAuthException::rateLimited($seconds),
             $session['provider_user_id'],
             OAuthPlugin::get()->getOAuthCompleteRegistrationFeature()->getMaxAttempts()
         );
     }
 
+    /**
+     * @param  array<string, mixed>  $session
+     */
+    protected function linkIdentity(Model $user, array $session): void
+    {
+        try {
+            $this->oauthIdentities->link(
+                Guardian::getCurrentOrDefaultFortress(),
+                $user,
+                $session['provider'],
+                $session['provider_user_id'],
+                $session['email'],
+                $session['name'],
+                $session['avatar'],
+                $session['access_token'] ?? null,
+                $session['refresh_token'] ?? null,
+                isset($session['token_expires_at']) ? Date::parse($session['token_expires_at']) : null,
+            );
+        } catch (QueryException $exception) {
+            report($exception);
+
+            throw OAuthException::identityAlreadyLinked();
+        }
+    }
+
+    /**
+     * Whether the page asks for the identifier, besides the fields of `registrationField()`.
+     *
+     * @param  array<string, mixed>|null  $session
+     */
+    public static function asksIdentifierFor(?array $session = null): bool
+    {
+        $session ??= OAuthPlugin::get()->getPendingOAuthRegistrationSession();
+
+        return (bool) ($session['asks_identifier'] ?? true);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
     public static function rules(): array
     {
-        $identifierKey = Guardian::getIdentifierKey();
+        $identifierType = Guardian::getIdentifierType();
+        $rules = Guardian::getRegistrationFieldRules();
 
-        return [
-            'login' => $identifierKey->rules([$identifierKey->unique(Guardian::authModelClass())]),
-        ];
+        if (static::asksIdentifierFor()) {
+            $rules = ['identifier' => [...$identifierType->rules(), new UniqueIdentifier($identifierType, Guardian::getUserModelClass())], ...$rules];
+        }
+
+        return $rules;
+    }
+
+    /**
+     * The errors name the identifier as the form shows it, like "CPF", not by its key.
+     *
+     * @return array<string, string>
+     */
+    public static function validationAttributes(): array
+    {
+        return ['identifier' => Guardian::getIdentifierType()->label()];
     }
 }

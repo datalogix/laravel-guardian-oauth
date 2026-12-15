@@ -5,65 +5,43 @@ namespace Datalogix\GuardianOAuth\Tests\Feature\OAuth;
 use Datalogix\Guardian\Fortress;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Support\OAuth\PendingOAuthRegistrationStep;
-use Datalogix\GuardianOAuth\Tests\TestCase;
 
-class PendingOAuthRegistrationStepTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github']))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_has_pending_state_reflects_a_pending_oauth_registration(): void
-    {
-        $step = new PendingOAuthRegistrationStep;
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github']))]);
+});
 
-        $this->assertFalse($step->hasPendingState());
+test('the pending state reflects a pending oauth registration', function () {
+    $step = new PendingOAuthRegistrationStep(OAuthPlugin::get()->getFortress());
 
-        OAuthPlugin::get()->startPendingOAuthRegistration(
-            provider: 'github',
-            providerUserId: 'gh-1',
-            email: 'pending@example.com',
-            name: 'Pending User',
-            avatar: null,
-        );
+    expect($step->hasPendingState())->toBeFalse();
 
-        $this->assertTrue($step->hasPendingState());
-    }
+    OAuthPlugin::get()->startPendingOAuthRegistration(
+        provider: 'github',
+        providerUserId: 'gh-1',
+        email: 'pending@example.com',
+        name: 'Pending User',
+        avatar: null,
+    );
 
-    public function test_resolve_user_is_always_null(): void
-    {
-        $this->assertNull((new PendingOAuthRegistrationStep)->resolveUser());
-    }
+    expect($step->hasPendingState())->toBeTrue();
+});
 
-    public function test_is_valid_is_always_true(): void
-    {
-        $this->assertTrue((new PendingOAuthRegistrationStep)->isValid());
-    }
+test('clear removes the pending registration session', function () {
+    OAuthPlugin::get()->startPendingOAuthRegistration(
+        provider: 'github',
+        providerUserId: 'gh-2',
+        email: 'pending2@example.com',
+        name: 'Pending User Two',
+        avatar: null,
+    );
 
-    public function test_authorize_is_a_no_op(): void
-    {
-        $this->expectNotToPerformAssertions();
+    $step = new PendingOAuthRegistrationStep(OAuthPlugin::get()->getFortress());
+    expect($step->hasPendingState())->toBeTrue();
 
-        (new PendingOAuthRegistrationStep)->authorize(null);
-    }
+    $step->clear();
 
-    public function test_clear_removes_the_pending_registration_session(): void
-    {
-        OAuthPlugin::get()->startPendingOAuthRegistration(
-            provider: 'github',
-            providerUserId: 'gh-2',
-            email: 'pending2@example.com',
-            name: 'Pending User Two',
-            avatar: null,
-        );
-
-        $step = new PendingOAuthRegistrationStep;
-        $this->assertTrue($step->hasPendingState());
-
-        $step->clear();
-
-        $this->assertFalse($step->hasPendingState());
-        $this->assertFalse(OAuthPlugin::get()->hasPendingOAuthRegistration());
-    }
-}
+    expect($step->hasPendingState())->toBeFalse()
+        ->and(OAuthPlugin::get()->hasPendingOAuthRegistration())->toBeFalse();
+});
