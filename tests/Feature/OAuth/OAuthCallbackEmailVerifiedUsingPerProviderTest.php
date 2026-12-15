@@ -14,8 +14,6 @@ use Illuminate\Support\Facades\Log;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 uses(MocksSocialite::class);
 
 defineEnvironment(function ($app) {

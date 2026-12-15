@@ -13,8 +13,6 @@ use function Orchestra\Testbench\Pest\defineEnvironment;
 
 uses(MocksSocialite::class, RegistersWithOAuthFields::class);
 
-pest()->group('socialite');
-
 defineEnvironment(function () {
     $this->withFortresses(fn (): array => [Fortress::make()->basic()->emailVerification(isRequired: false)
         ->registrationField('terms', ['accepted'], save: fn () => throw new RuntimeException('could not keep the acceptance'))

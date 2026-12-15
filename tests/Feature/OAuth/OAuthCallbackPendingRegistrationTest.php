@@ -16,8 +16,6 @@ use function Orchestra\Testbench\Pest\defineEnvironment;
 
 // A CPF cannot come from the provider, so the user finishes the registration first.
 
-pest()->group('socialite');
-
 uses(MocksSocialite::class);
 
 defineEnvironment(function () {

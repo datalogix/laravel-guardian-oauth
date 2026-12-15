@@ -11,7 +11,7 @@ use Livewire\Livewire;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('livewire', 'socialite');
+pest()->group('livewire');
 
 defineEnvironment(function () {
     $this->withFortresses(fn (): array => [Fortress::make()->basic()->identifierType(CpfIdentifier::Cpf)->emailVerification(isRequired: false)->plugin(OAuthPlugin::make(providers: ['github']))]);

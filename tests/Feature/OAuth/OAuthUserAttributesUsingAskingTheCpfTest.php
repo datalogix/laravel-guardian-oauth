@@ -14,8 +14,6 @@ use function Orchestra\Testbench\Pest\defineEnvironment;
 
 uses(MocksSocialite::class, MakesOAuthPluginWithUserAttributes::class);
 
-pest()->group('socialite');
-
 defineEnvironment(function () {
     $this->withFortresses(fn (): array => [Fortress::make()->basic()->identifierType(CpfIdentifier::Cpf)->emailVerification(isRequired: false)->plugin($this->pluginWithUserAttributes())]);
 });

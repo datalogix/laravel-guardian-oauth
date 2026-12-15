@@ -8,8 +8,6 @@ use Datalogix\GuardianOAuth\OAuthPlugin;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 defineEnvironment(function () {
     $this->withFortresses(fn (): array => [Fortress::make()->inertia()->basic()->identifierType(CpfIdentifier::Cpf)->emailVerification(isRequired: false)->plugin(OAuthPlugin::make(providers: ['github']))]);
 });

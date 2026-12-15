@@ -9,8 +9,6 @@ use Datalogix\GuardianOAuth\OAuthPlugin;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 defineEnvironment(function ($app) {
     // The credentials let the app boot; removing them exercises the runtime check.
     $app['config']->set('services.bitbucket', [

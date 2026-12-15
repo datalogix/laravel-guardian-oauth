@@ -17,8 +17,6 @@ use function Orchestra\Testbench\Pest\defineEnvironment;
 
 // Laravel's default user model keeps `email_verified_at` without implementing `MustVerifyEmail`.
 
-pest()->group('socialite');
-
 uses(MocksSocialite::class);
 
 defineEnvironment(function ($app) {

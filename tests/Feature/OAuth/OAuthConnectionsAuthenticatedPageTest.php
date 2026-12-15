@@ -9,8 +9,6 @@ use Datalogix\GuardianOAuth\OAuthPlugin;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 defineEnvironment(function () {
     $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(DashboardPlugin::make())->plugin(OAuthPlugin::make(providers: ['github'], oauthConnections: true))]);
 });

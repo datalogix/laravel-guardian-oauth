@@ -12,8 +12,6 @@ use Symfony\Component\HttpFoundation\RedirectResponse;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 defineEnvironment(function () {
     $this->withFortresses(fn (): array => [Fortress::make()->basic()->emailVerification(isRequired: false)->plugin(OAuthPlugin::make(providers: ['github']))]);
 });

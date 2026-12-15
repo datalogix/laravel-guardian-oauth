@@ -7,8 +7,6 @@ use Datalogix\GuardianOAuth\OAuthPlugin;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 defineEnvironment(function () {
     $this->withFortresses(fn (): array => [Fortress::make()->inertia()->basic()->emailVerification(isRequired: false)
         ->registrationField('terms', ['accepted'], save: fn () => null)

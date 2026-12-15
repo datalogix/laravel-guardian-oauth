@@ -14,7 +14,7 @@ use Livewire\Livewire;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite', 'livewire');
+pest()->group('livewire');
 
 uses(ManagesOAuthConnections::class);
 

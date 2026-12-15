@@ -13,8 +13,6 @@ use Illuminate\Support\Facades\DB;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 uses(MocksSocialite::class);
 
 // Without a transaction, a row inserted during the registration stays, like another request's.

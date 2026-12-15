@@ -11,8 +11,6 @@ use Laravel\Socialite\Two\AbstractProvider;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 defineEnvironment(function ($app) {
     $app['config']->set('services.google', ['client_id' => 'test-google-client-id', 'client_secret' => 'test-google-client-secret']);
     $app['config']->set('services.github-admin', ['client_id' => 'admin-client-id', 'client_secret' => 'admin-secret', 'redirect' => '/callback']);

@@ -9,8 +9,6 @@ use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 defineEnvironment(function ($app) {
     $app['config']->set('services.google', ['client_id' => 'test-google-client-id', 'client_secret' => 'test-google-client-secret']);
 

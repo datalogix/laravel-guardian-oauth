@@ -9,8 +9,6 @@ use Datalogix\GuardianOAuth\Tests\Feature\OAuth\Concerns\MocksSocialite;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 uses(MocksSocialite::class);
 
 defineEnvironment(function () {

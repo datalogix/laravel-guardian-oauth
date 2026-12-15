@@ -15,8 +15,6 @@ use function Orchestra\Testbench\Pest\defineEnvironment;
 
 // A login made up for a new user follows the rules and the normalization of the identifier.
 
-pest()->group('socialite');
-
 uses(MocksSocialite::class);
 
 defineEnvironment(function ($app) {

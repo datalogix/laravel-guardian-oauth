@@ -13,8 +13,6 @@ use function Orchestra\Testbench\Pest\defineEnvironment;
 
 uses(MocksSocialite::class, RegistersWithOAuthFields::class);
 
-pest()->group('socialite');
-
 defineEnvironment(function () {
     $this->withFortresses(fn (): array => [$this->withRegistrationFields(Fortress::make()->basic()->identifierType(Identifier::Username))]);
 });

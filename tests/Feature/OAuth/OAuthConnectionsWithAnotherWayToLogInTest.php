@@ -12,8 +12,6 @@ use Illuminate\Support\Facades\Event;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 uses(ManagesOAuthConnections::class);
 
 defineEnvironment(function () {

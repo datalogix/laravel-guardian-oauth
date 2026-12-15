@@ -15,8 +15,6 @@ use function Orchestra\Testbench\Pest\defineEnvironment;
 
 uses(MocksSocialite::class);
 
-pest()->group('socialite');
-
 defineEnvironment(function () {
     $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(OAuthPlugin::make(providers: ['github']))]);
 });

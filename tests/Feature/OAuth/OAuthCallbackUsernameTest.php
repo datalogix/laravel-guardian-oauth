@@ -15,8 +15,6 @@ use Illuminate\Support\Str;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 uses(MocksSocialite::class);
 
 defineEnvironment(function () {

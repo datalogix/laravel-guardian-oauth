@@ -30,8 +30,6 @@ use Symfony\Component\HttpFoundation\RedirectResponse;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
 
-pest()->group('socialite');
-
 uses(ManagesOAuthConnections::class);
 
 defineEnvironment(function ($app) {
