@@ -40,12 +40,27 @@ class OAuthPlugin extends AbstractPlugin
     public const RETURN_TTL = 600;
 
     /**
+     * By driver, the parameters asking the provider to authenticate the user again, sent when confirming the password:
+     * the drivers of providers known to accept them. Google supports neither `prompt=login` nor `max_age`.
+     *
+     * @var array<string, array<string, string>>
+     */
+    public const REAUTHENTICATE_PARAMETERS = [
+        'auth0' => ['prompt' => 'login', 'max_age' => '0'],
+        'azure' => ['prompt' => 'login', 'max_age' => '0'],
+        'facebook' => ['auth_type' => 'reauthenticate'],
+        'keycloak' => ['prompt' => 'login', 'max_age' => '0'],
+        'microsoft' => ['prompt' => 'login', 'max_age' => '0'],
+        'okta' => ['prompt' => 'login', 'max_age' => '0'],
+    ];
+
+    /**
      * @var list<string>|null
      */
     protected ?array $oauthProviders = null;
 
     /**
-     * @var array<string, array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string}>
+     * @var array<string, array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string, reauthenticate: array<string, string>}>
      */
     protected array $oauthProviderOptions = [];
 
@@ -255,9 +270,10 @@ class OAuthPlugin extends AbstractPlugin
 
     /**
      * The options of a provider given as `'google' => ['scopes' => [...], 'with' => [...]]`: sent on its redirect,
-     * and for a name of its own, the Socialite `driver` it uses, its `config` (`services.{name}` by default) and `label`.
+     * and for a name of its own, the Socialite `driver` it uses, its `config` (`services.{name}` by default) and `label`;
+     * `reauthenticate` is added to `with` on the redirect of a password confirmation.
      *
-     * @return array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string}
+     * @return array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string, reauthenticate: array<string, string>}
      */
     public function getOAuthProviderOptions(string $provider): array
     {
@@ -300,7 +316,7 @@ class OAuthPlugin extends AbstractPlugin
 
     /**
      * @param  array<int|string, mixed>|null  $providers
-     * @return array<string, array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string}>|null
+     * @return array<string, array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string, reauthenticate: array<string, string>}>|null
      */
     protected function normalizeOAuthProviders(?array $providers): ?array
     {
@@ -334,12 +350,12 @@ class OAuthPlugin extends AbstractPlugin
     }
 
     /**
-     * @return array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string}
+     * @return array{scopes: array<int, string>, with: array<string, string>, driver: string, config: string|array<string, mixed>, label: ?string, reauthenticate: array<string, string>}
      */
     protected function normalizeOAuthProviderOptions(string $provider, mixed $options): array
     {
-        if (! is_array($options) || array_diff(array_keys($options), ['scopes', 'with', 'driver', 'config', 'label']) !== []) {
-            throw new InvalidArgumentException("The options of the OAuth provider [{$provider}] must be an array with [scopes], [with], [driver], [config] and [label].");
+        if (! is_array($options) || array_diff(array_keys($options), ['scopes', 'with', 'driver', 'config', 'label', 'reauthenticate']) !== []) {
+            throw new InvalidArgumentException("The options of the OAuth provider [{$provider}] must be an array with [scopes], [with], [driver], [config], [label] and [reauthenticate].");
         }
 
         $driver = $options['driver'] ?? $provider;
@@ -360,6 +376,7 @@ class OAuthPlugin extends AbstractPlugin
 
         $scopes = $options['scopes'] ?? [];
         $with = $options['with'] ?? [];
+        $reauthenticate = $options['reauthenticate'] ?? static::REAUTHENTICATE_PARAMETERS[$driver] ?? [];
 
         if (! is_array($scopes) || ! array_is_list($scopes) || array_filter($scopes, fn ($scope): bool => ! is_string($scope) || blank($scope)) !== []) {
             throw new InvalidArgumentException("The [scopes] of the OAuth provider [{$provider}] must be a list of strings.");
@@ -369,7 +386,11 @@ class OAuthPlugin extends AbstractPlugin
             throw new InvalidArgumentException("The [with] of the OAuth provider [{$provider}] must be an array of parameters by name.");
         }
 
-        return ['scopes' => $scopes, 'with' => $with, 'driver' => $driver, 'config' => $config, 'label' => $label];
+        if (! is_array($reauthenticate) || array_filter(array_keys($reauthenticate), is_int(...)) !== []) {
+            throw new InvalidArgumentException("The [reauthenticate] of the OAuth provider [{$provider}] must be an array of parameters by name.");
+        }
+
+        return ['scopes' => $scopes, 'with' => $with, 'driver' => $driver, 'config' => $config, 'label' => $label, 'reauthenticate' => $reauthenticate];
     }
 
     public function hasOAuthProvider(string $provider): bool

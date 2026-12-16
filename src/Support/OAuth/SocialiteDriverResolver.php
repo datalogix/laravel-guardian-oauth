@@ -9,7 +9,10 @@ use Laravel\Socialite\Facades\Socialite;
 
 class SocialiteDriverResolver
 {
-    public function resolve(string $provider, string $callbackUrl, ?Fortress $fortress = null): Provider
+    /**
+     * `$reauthenticate` adds the provider's `reauthenticate` parameters, to confirm the password with it.
+     */
+    public function resolve(string $provider, string $callbackUrl, ?Fortress $fortress = null, bool $reauthenticate = false): Provider
     {
         $plugin = $fortress instanceof Fortress ? OAuthPlugin::for($fortress) : OAuthPlugin::get();
         $options = $plugin->getOAuthProviderOptions($provider);
@@ -20,8 +23,11 @@ class SocialiteDriverResolver
             $driver->scopes($options['scopes']);
         }
 
-        if ($options['with'] !== [] && method_exists($driver, 'with')) {
-            $driver->with($options['with']);
+        // Socialite's `with()` replaces the parameters: those of the confirmation are given with the others.
+        $with = $reauthenticate ? [...$options['with'], ...$options['reauthenticate']] : $options['with'];
+
+        if ($with !== [] && method_exists($driver, 'with')) {
+            $driver->with($with);
         }
 
         if (method_exists($driver, 'redirectUrl')) {
