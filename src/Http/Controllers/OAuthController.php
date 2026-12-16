@@ -14,6 +14,7 @@ use Datalogix\GuardianOAuth\Actions\StartOAuthConfirmation;
 use Datalogix\GuardianOAuth\Actions\StartOAuthLink;
 use Datalogix\GuardianOAuth\Exceptions\OAuthException;
 use Datalogix\GuardianOAuth\OAuthPlugin;
+use Datalogix\GuardianOAuth\Support\OAuth\PostedOAuthCallbacks;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -63,6 +64,7 @@ class OAuthController
 
     /**
      * Carried to the callback as a navigation, which sends the session cookie that a post from the provider's site doesn't.
+     * The code, the state and the user's data stay in the cache, out of the URL: `RestorePostedOAuthCallback` gives them back.
      *
      * @return RedirectResponse
      */
@@ -70,7 +72,10 @@ class OAuthController
     {
         abort_unless(OAuthPlugin::get()->hasOAuthProvider($provider), 404);
 
-        return redirect()->to(OAuthPlugin::get()->getOAuthFeature()->getCallbackUrl($provider).'?'.Arr::query($request->post()), 303);
+        // A post too large to keep gets an empty key: the callback then fails like a stale state.
+        $key = app(PostedOAuthCallbacks::class)->put($request->post()) ?? '';
+
+        return redirect()->to(OAuthPlugin::get()->getOAuthFeature()->getCallbackUrl($provider).'?'.Arr::query([PostedOAuthCallbacks::QUERY_KEY => $key]), 303);
     }
 
     /**

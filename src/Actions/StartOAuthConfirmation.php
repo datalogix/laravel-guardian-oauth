@@ -35,6 +35,6 @@ class StartOAuthConfirmation
 
         OAuthPlugin::get()->startPendingOAuthReturn('confirm', $user, $provider);
 
-        return $this->redirectToOAuthProvider($provider);
+        return $this->redirectToOAuthProvider($provider, reauthenticate: true);
     }
 }

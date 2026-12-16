@@ -16,12 +16,15 @@ use Throwable;
 trait CallsOAuthProvider
 {
     /**
+     * `$reauthenticate` asks the provider to authenticate the user again, when it accepts it: an open session there
+     * must not confirm the password by itself.
+     *
      * @return RedirectResponse
      */
-    protected function redirectToOAuthProvider(string $provider)
+    protected function redirectToOAuthProvider(string $provider, bool $reauthenticate = false)
     {
         try {
-            return $this->driverResolver->resolve($provider, OAuthPlugin::get()->getOAuthFeature()->getCallbackUrl($provider))->redirect();
+            return $this->driverResolver->resolve($provider, OAuthPlugin::get()->getOAuthFeature()->getCallbackUrl($provider), reauthenticate: $reauthenticate)->redirect();
         } catch (Throwable $exception) {
             $this->reportUnexpectedOAuthFailure($exception);
 

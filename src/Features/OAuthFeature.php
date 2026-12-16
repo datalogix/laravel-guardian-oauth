@@ -8,6 +8,7 @@ use Datalogix\Guardian\Http\Middleware\RedirectIfAuthenticated;
 use Datalogix\Guardian\Http\Responses\LoginResponse;
 use Datalogix\GuardianOAuth\Http\Controllers\OAuthController;
 use Datalogix\GuardianOAuth\Http\Middleware\RedirectIfAuthenticatedUnlessOAuthReturn;
+use Datalogix\GuardianOAuth\Http\Middleware\RestorePostedOAuthCallback;
 use Datalogix\GuardianOAuth\OAuthPlugin;
 use Datalogix\GuardianOAuth\Support\OAuth\OAuthIdentities;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -153,12 +154,14 @@ class OAuthFeature extends Feature
                     ->name($this->getEndpointName('redirect'));
 
                 Route::get('{provider}/callback', [$action, 'callback'])
-                    ->middleware(array_filter([RedirectIfAuthenticatedUnlessOAuthReturn::class, $this->throttleMiddleware()]))
+                    // First, so what was posted is used once even when the user is sent elsewhere.
+                    ->middleware(array_filter([RestorePostedOAuthCallback::class, RedirectIfAuthenticatedUnlessOAuthReturn::class, $this->throttleMiddleware()]))
                     ->where('provider', '[A-Za-z0-9_-]+')
                     ->name($this->getEndpointName('callback'));
 
                 // Providers answering with `response_mode=form_post`, like Apple, post the callback from their site:
-                // the session cookie isn't sent then, and a session started here would replace it.
+                // the session cookie isn't sent then, and a session started here would replace it. What they post is kept
+                // in the cache, its key alone in the URL.
                 Route::post('{provider}/callback', [OAuthController::class, 'formPostCallback'])
                     // Laravel 13 checks the forgery with PreventRequestForgery, Laravel 12 with ValidateCsrfToken.
                     ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, ValidateCsrfToken::class])

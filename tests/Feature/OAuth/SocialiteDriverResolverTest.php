@@ -45,11 +45,13 @@ test('invalid options of a provider are refused', function (array $providers, st
     expect(fn () => Fortress::make()->plugin(OAuthPlugin::make(providers: $providers)))
         ->toThrow(InvalidArgumentException::class, $message);
 })->with([
-    'an unknown option' => [['github' => ['scope' => ['user']]], 'with [scopes], [with], [driver], [config] and [label]'],
+    'an unknown option' => [['github' => ['scope' => ['user']]], 'with [scopes], [with], [driver], [config], [label] and [reauthenticate]'],
     'a blank driver' => [['github' => ['driver' => '']], 'name of a Socialite driver'],
     'a config of another type' => [['github' => ['config' => 1]], 'configuration key or an array'],
     'a blank label' => [['github' => ['label' => '']], 'must be a string'],
     'scopes by name' => [['github' => ['scopes' => ['a' => 'user']]], 'list of strings'],
     'a blank scope' => [['github' => ['scopes' => ['']]], 'list of strings'],
     'parameters without names' => [['github' => ['with' => ['value']]], 'parameters by name'],
+    'reauthentication parameters without names' => [['github' => ['reauthenticate' => ['login']]], '[reauthenticate] of the OAuth provider [github] must be an array of parameters by name'],
+    'reauthentication parameters of another type' => [['github' => ['reauthenticate' => true]], '[reauthenticate] of the OAuth provider [github] must be an array of parameters by name'],
 ]);

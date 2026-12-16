@@ -48,18 +48,19 @@ OAuthPlugin::make(providers: [
 ])
 ```
 
-| Option   | Default                | Description                                            |
-| -------- | ---------------------- | ------------------------------------------------------ |
-| `scopes` | none                   | Added to those the Socialite driver asks for           |
-| `with`   | none                   | More parameters of the redirect to the provider        |
-| `driver` | the name               | The Socialite driver, for a provider with another name |
-| `config` | `services.{name}`      | A configuration key, or the array itself               |
-| `label`  | the name of the driver | The text of the button                                 |
+| Option           | Default                | Description                                                                             |
+| ---------------- | ---------------------- | --------------------------------------------------------------------------------------- |
+| `scopes`         | none                   | Added to those the Socialite driver asks for                                            |
+| `with`           | none                   | More parameters of the redirect to the provider                                         |
+| `driver`         | the name               | The Socialite driver, for a provider with another name                                  |
+| `config`         | `services.{name}`      | A configuration key, or the array itself                                                |
+| `label`          | the name of the driver | The text of the button                                                                  |
+| `reauthenticate` | by driver              | Added to `with` when [confirming the password](#password-confirmation); `[]` sends none |
 
 - The config may use `key` for `client_id`, and `secret` or `private_key` for `client_secret`.
 - A name has at most 50 characters.
 - PKCE is on for every driver that supports it.
-- Providers that post the callback (`response_mode=form_post`), like Apple, work with the same callback URL.
+- Providers that post the callback (`response_mode=form_post`), like Apple, work with the same callback URL. What they post is kept for 5 minutes on [`guardian.cache_store`](https://github.com/datalogix/laravel-guardian/blob/main/docs/fortresses.md#configuration), and used once: only its key goes in the URL of the callback, so the code and the user's data stay out of logs and the browser's history.
 
 ### Verified e-mails
 
@@ -146,9 +147,18 @@ Only `redirect()` and `callback()` of your class are used. The routes that start
 
 The password confirmation page offers the providers linked to the user, so someone who never chose a password can confirm. `Guardian::passwordConfirmationMethod()` is then `oauth`.
 
-- With the [account plugin](https://github.com/datalogix/laravel-guardian-account/blob/main/docs/account.md), the user can then choose a password without typing the current one.
+- With the [account plugin](https://github.com/datalogix/laravel-guardian-account/blob/main/docs/account.md), the user can then choose a password without typing the current one only in a fortress without a password reset: with one, a user who never chose a password uses "Forgot your password?".
 - Confirming starts with a POST to `/oauth/{provider}/confirm`, with the CSRF token, so another site can't start it.
-- **The provider may not ask for anything** when its own session is still open in the browser. Whoever uses an unlocked computer could then confirm and choose a new password, even for a user who has one.
+- The provider is asked to authenticate the user again, with the `reauthenticate` parameters of the provider, so its open session in the browser doesn't confirm by itself. By default, `prompt=login` and `max_age=0` for the drivers `microsoft`, `azure`, `keycloak`, `okta` and `auth0`, and `auth_type=reauthenticate` for `facebook`. Set them for another provider that accepts them, or `[]` for one that refuses them:
+
+```php
+OAuthPlugin::make(providers: [
+    'company' => ['driver' => 'keycloak', 'reauthenticate' => []],
+    'zitadel' => ['reauthenticate' => ['prompt' => 'login', 'max_age' => '0']],
+])
+```
+
+- **Other providers may not ask for anything** when their own session is still open in the browser, like Google, which supports neither `prompt=login` nor `max_age`, and GitHub. Whoever uses an unlocked computer could then confirm and choose a new password, even for a user who has one.
 
 ## Users' data
 
